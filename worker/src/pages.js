@@ -1,7 +1,7 @@
 // Pages advanced-mode entry point. Deploy the sign-in service with the site so
 // a frontend release cannot depend on an out-of-date standalone Worker.
 import worker from './index.js';
-import { handleStore, withSavedMarks, storeConfigured, storeKeyKind, loadRow, savedCourses } from './store.js';
+import { handleStore, withSavedMarks, storeConfigured, storeKeyKind, loadRow, readRow, savedCourses } from './store.js';
 import { handleNotes } from './notes.js';
 import { handleChat, chatConfigured } from './chat.js';
 import { loginBlocked, recordLoginFailure } from './login-limit.js';
@@ -140,7 +140,7 @@ export default {
     // Start on the saved marks while TeachAssist answers. They are only sent
     // once it has accepted the password.
     const preload = student && storeConfigured(env)
-      ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, row: await loadRow(env, subject) })).catch(() => null)
+      ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, ...(await readRow(env, subject)) })).catch(() => null)
       : null;
     const internalRequest = new Request(request, { headers });
     const response = await worker.fetch(internalRequest, {

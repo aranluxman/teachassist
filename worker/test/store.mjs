@@ -104,6 +104,7 @@ assert.equal(cleanGoals([{ title: 'Pass French', type: 'weird', date: 'nope' }])
 const script = await readFile(new URL('../../frontend/_worker.js', import.meta.url), 'utf8');
 const rows = new Map();
 let supabaseDown = false;
+let loadDown = false;
 let taEmpty = false;
 let taZero = false;
 let taReports = false;
@@ -117,6 +118,7 @@ const upstream = async (request) => {
     assert.equal(request.headers.get('apikey'), 'sb_publishable_test');
     if (supabaseDown) return new Response('down', { status: 500 });
     const body = await request.json();
+    if (url.pathname.endsWith('/ta_load') && loadDown) return new Response('down', { status: 500 });
     if (url.pathname.endsWith('/ta_load')) return Response.json(rows.get(body.p_subject) ?? null);
     if (url.pathname.endsWith('/ta_delete')) return Response.json(rows.delete(body.p_subject));
     if (url.pathname.endsWith('/ta_save')) {
@@ -206,6 +208,21 @@ try {
   await new Promise((r) => setTimeout(r, 50));
   taReports = false;
   rows.get(subject).marks = JSON.parse(savedBefore);
+
+  // Saved marks can't be read but a save would work: nothing is overwritten.
+  const kept = { code: 'OLD1W', currentMark: 77, evaluations: [{ name: 'Test', percent: 77 }] };
+  rows.get(subject).marks.push(kept);
+  loadDown = true;
+  const blind = await signIn('111');
+  assert.equal(blind.body[0].currentMark, 81, 'live marks still show');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(rows.get(subject).marks.at(-1), kept, 'a failed read never leads to a save');
+  assert.equal((await store(blind.token, 'GET')).status, 502, 'a failed read is not "no dreams saved"');
+  loadDown = false;
+  await signIn('111');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(rows.get(subject).marks.find((c) => c.code === 'OLD1W').currentMark, 77, 'saving resumes and keeps it');
+  rows.get(subject).marks = rows.get(subject).marks.filter((c) => c.code !== 'OLD1W');
 
   // Supabase down → sign-in still works with live marks.
   supabaseDown = true;

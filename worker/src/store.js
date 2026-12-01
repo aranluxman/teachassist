@@ -52,15 +52,22 @@ export async function rpc(env, name, args) {
   });
 }
 
-/** The saved row for a student, or null (also null when Supabase is down). */
-export async function loadRow(env, subject) {
-  if (!storeConfigured(env) || !/^[a-f0-9]{16}$/.test(subject || '')) return null;
+/**
+ * A student's saved row as { ok, row }. `ok: false` means it couldn't be read
+ * (Supabase down), which is not the same as `row: null`, nothing saved yet:
+ * after a failed read, nothing may be written over what could be there.
+ */
+export async function readRow(env, subject) {
+  const failed = { ok: false, row: null };
+  if (!storeConfigured(env) || !/^[a-f0-9]{16}$/.test(subject || '')) return failed;
   try {
     const res = await rpc(env, 'ta_load', { p_subject: subject });
-    if (!res.ok) return null;
-    return (await res.json()) || null;
-  } catch { return null; }
+    return res.ok ? { ok: true, row: (await res.json()) || null } : failed;
+  } catch { return failed; }
 }
+
+/** The saved row for a student, for showing only: null also when Supabase is down. */
+export const loadRow = async (env, subject) => (await readRow(env, subject)).row;
 
 /** Save only the columns provided (dreams, goals, marks, marks_at). */
 export async function saveRow(env, subject, columns) {
@@ -153,7 +160,7 @@ export function mergeMarks(fresh, saved) {
  * latest marks and, when TeachAssist came back empty, answers with the last
  * saved ones. Never throws: if Supabase is unavailable the original response
  * is returned unchanged. `preload` is that student's row already on its way:
- * a promise of { subject, row }, used only if it is the signed-in student's.
+ * a promise of { subject, ok, row }, used only if it is the signed-in student's.
  */
 export async function withSavedMarks(response, env, ctx, preload = null) {
   try {
@@ -164,11 +171,13 @@ export async function withSavedMarks(response, env, ctx, preload = null) {
     const fresh = await response.clone().json();
     if (!Array.isArray(fresh)) return response;
     const early = await preload;
-    const row = early?.subject === session.subject ? early.row : await loadRow(env, session.subject);
+    const { ok, row } = early?.subject === session.subject ? early : await readRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
     // A quick sign-in has no assignments yet: never a copy worth saving.
     const partial = fresh.some((c) => c?.evaluationsPending);
-    if (!partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
+    // Couldn't read the saved marks: saving now could wipe marks TeachAssist no
+    // longer shows. The next sign-in that can read them saves instead.
+    if (ok && !partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
       ctx?.waitUntil?.(saveRow(env, session.subject, { marks: courses, marks_at: new Date().toISOString() }));
     }
     if (!stale && JSON.stringify(courses) === JSON.stringify(fresh)) return response;
@@ -240,7 +249,9 @@ export async function handleStore(request, env) {
   if (!session?.subject) return json({ error: 'Your session expired. Refresh your courses, then retry.' }, 401);
 
   if (request.method === 'GET') {
-    const row = await loadRow(env, session.subject);
+    const { ok, row } = await readRow(env, session.subject);
+    // An empty answer would let a device upload older dreams over newer ones.
+    if (!ok) return json({ error: 'Could not reach your cloud backup right now.' }, 502);
     return json({ dreams: row?.dreams && Object.keys(row.dreams).length ? row.dreams : null, goals: row?.goals ?? null, updatedAt: row?.updated_at || null });
   }
   if (request.method === 'DELETE') {

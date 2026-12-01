@@ -1113,16 +1113,17 @@ async function rpc(env, name, args) {
     signal: AbortSignal.timeout(8e3)
   });
 }
-async function loadRow(env, subject) {
-  if (!storeConfigured(env) || !/^[a-f0-9]{16}$/.test(subject || "")) return null;
+async function readRow(env, subject) {
+  const failed = { ok: false, row: null };
+  if (!storeConfigured(env) || !/^[a-f0-9]{16}$/.test(subject || "")) return failed;
   try {
     const res = await rpc(env, "ta_load", { p_subject: subject });
-    if (!res.ok) return null;
-    return await res.json() || null;
+    return res.ok ? { ok: true, row: await res.json() || null } : failed;
   } catch {
-    return null;
+    return failed;
   }
 }
+var loadRow = async (env, subject) => (await readRow(env, subject)).row;
 async function saveRow(env, subject, columns) {
   if (!storeConfigured(env) || !/^[a-f0-9]{16}$/.test(subject || "")) return false;
   try {
@@ -1189,10 +1190,10 @@ async function withSavedMarks(response, env, ctx, preload = null) {
     const fresh = await response.clone().json();
     if (!Array.isArray(fresh)) return response;
     const early = await preload;
-    const row = early?.subject === session.subject ? early.row : await loadRow(env, session.subject);
+    const { ok, row } = early?.subject === session.subject ? early : await readRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
     const partial = fresh.some((c) => c?.evaluationsPending);
-    if (!partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
+    if (ok && !partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
       ctx?.waitUntil?.(saveRow(env, session.subject, { marks: courses, marks_at: (/* @__PURE__ */ new Date()).toISOString() }));
     }
     if (!stale && JSON.stringify(courses) === JSON.stringify(fresh)) return response;
@@ -1267,7 +1268,8 @@ async function handleStore(request, env) {
   const session = await readSessionWith(token, sessionKeys(env));
   if (!session?.subject) return json2({ error: "Your session expired. Refresh your courses, then retry." }, 401);
   if (request.method === "GET") {
-    const row = await loadRow(env, session.subject);
+    const { ok: ok2, row } = await readRow(env, session.subject);
+    if (!ok2) return json2({ error: "Could not reach your cloud backup right now." }, 502);
     return json2({ dreams: row?.dreams && Object.keys(row.dreams).length ? row.dreams : null, goals: row?.goals ?? null, updatedAt: row?.updated_at || null });
   }
   if (request.method === "DELETE") {
@@ -1680,7 +1682,7 @@ var pages_default = {
     const headers = new Headers(request.headers);
     headers.delete("Origin");
     headers.delete("x-api-key");
-    const preload = student && storeConfigured(env) ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, row: await loadRow(env, subject) })).catch(() => null) : null;
+    const preload = student && storeConfigured(env) ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, ...await readRow(env, subject) })).catch(() => null) : null;
     const internalRequest = new Request(request, { headers });
     const response = await index_default.fetch(internalRequest, {
       API_KEY: env.API_KEY,
