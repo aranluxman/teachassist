@@ -244,7 +244,8 @@ export function sessionToken() {
 }
 
 // ---- network ---------------------------------------------------------------
-/** `secret` is { password } on sign-in, or { cred } (the sealed box) on refresh. */
+/** `secret` is { password } on sign-in, or { cred } (the sealed box) on refresh.
+ *  `quick: true` asks for the course list only, without any assignments. */
 async function postMarks(username, secret) {
   const url = workerUrl();
   if (!url) throw new Error("Sign-in is not configured. Please contact the site owner.");
@@ -304,7 +305,7 @@ export async function login(num, pass) {
   const revision = ++authRevision;
   const previous = isSharedDevice() ? null : readDeviceSignIn();
   const identity = protectionIdentity(previous);
-  const result = await postMarks(username, { password: pass });
+  const result = await postMarks(username, { password: pass, quick: true });
   ensureCurrent(revision, identity);
   if (previous?.student === username) {
     if (!result.cred) throw new Error("The sign-in service couldn’t save a protected session. Try again later.");
@@ -329,13 +330,19 @@ export async function unlockDeviceSignIn() {
   const identity = protectionIdentity(record);
   const cred = await unlockDeviceCredential(record);
   ensureCurrent(revision, identity, record.student);
-  const result = await postMarks(record.student, { cred });
+  const result = await postMarks(record.student, { cred, quick: true });
   await keepProtectedRefresh(record, result.cred, cred, revision);
   return acceptMarks(result);
 }
 
 function acceptMarks({ courses, savedAt, token }, { refresh = false, useLastMarks = false } = {}) {
   if (token) sessionStorage.setItem(`ta-session:${workerUrl()}:${studentNumber()}`, token);
+  // A quick sign-in (no assignments yet) is only a starting picture for the app,
+  // which loads the rest as it opens. It is never live marks or history.
+  if (courses.some((c) => c?.evaluationsPending)) {
+    keepLastMarks(courses, new Date().toISOString());
+    return courses;
+  }
   savedCopyAt = savedAt;
   cache = useLastMarks ? withLastRealMarks(courses) : courses;
   cacheAccount = `${workerUrl()}:${studentNumber()}`;
@@ -428,8 +435,8 @@ export function hasLiveCourses() {
 
 // ---- last saved marks (shown instantly while TeachAssist loads) -------------
 const LAST = "last-marks";
-function keepLastMarks(courses) {
-  try { writeStudentData(LAST, { at: cachedAt, courses }); } catch { /* storage full: not needed to show marks */ }
+function keepLastMarks(courses, at = cachedAt) {
+  try { writeStudentData(LAST, { at, courses }); } catch { /* storage full: not needed to show marks */ }
 }
 /**
  * The student's last recorded marks without waiting on TeachAssist: this

@@ -123,3 +123,26 @@ test('Delete my data sends DELETE and drops unsent saves first', async () => {
     assert.equal(await deleteCloudData(), false, 'a failed delete reports false');
   } finally { globalThis.fetch = originalFetch; }
 });
+test('a quick sign-in is a starting picture: shown at once, never live marks or history', async () => {
+  const { getCourses, getSavedCourses, hasLiveCourses, getSnapshots, resetSignInService: reset } = await import('../frontend/js/ta-client.js');
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  reset();
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      return Response.json([{ code: 'ENG2D1', currentMark: 90, evaluations: body.quick ? [] : [{ name: 'Essay', percent: 90 }], ...(body.quick ? { evaluationsPending: true } : {}) }], { headers: { 'X-TeachAssist-Cred': 'v1.box' } });
+    };
+    await login('333', 'pw');
+    assert.equal(sent[0].quick, true);
+    assert.equal(hasLiveCourses(), false);
+    assert.equal(getSnapshots().length, 0, 'missing assignments are not recorded as a change');
+    assert.equal((await getSavedCourses()).courses[0].currentMark, 90, 'the app can draw it straight away');
+    const [full] = await getCourses();
+    assert.equal(sent[1].quick, undefined, 'the app then loads everything');
+    assert.equal(full.evaluations[0].name, 'Essay');
+    assert.equal(hasLiveCourses(), true);
+    assert.equal((await getSavedCourses()).courses[0].evaluationsPending, undefined);
+  } finally { globalThis.fetch = originalFetch; }
+});

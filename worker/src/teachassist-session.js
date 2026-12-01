@@ -289,11 +289,11 @@ export function createTeachAssistSession({ origin, loginUrl, courseListUrl, fiel
       throw err;
     }
   }
-  async function fetchWithSession(targetUrl, session, referer) {
+  async function fetchWithSession(targetUrl, session, referer, by = Infinity) {
     const trace = session.trace;
     try {
       const url = safeUrl(targetUrl, origin);
-      const deadline = Date.now() + 12000;
+      const deadline = Math.min(Date.now() + 12000, by);
       const response = await request(url.href, { method: 'GET', headers: { cookie: cookieHeader(session.jar), referer } }, deadline, trace);
       const landed = await follow(response, url, session.jar, { deadline, trace });
       session.cookie = cookieHeader(session.jar);

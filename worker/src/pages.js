@@ -137,6 +137,11 @@ export default {
     const headers = new Headers(request.headers);
     headers.delete('Origin');
     headers.delete('x-api-key');
+    // Start on the saved marks while TeachAssist answers. They are only sent
+    // once it has accepted the password.
+    const preload = student && storeConfigured(env)
+      ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, row: await loadRow(env, subject) })).catch(() => null)
+      : null;
     const internalRequest = new Request(request, { headers });
     const response = await worker.fetch(internalRequest, {
       API_KEY: env.API_KEY,
@@ -157,6 +162,6 @@ export default {
     }
     // Keep each student's last recorded marks in Supabase and fall back to them
     // when TeachAssist comes back empty.
-    return url.pathname === '/api/marks' ? withSavedMarks(result, env, ctx) : result;
+    return url.pathname === '/api/marks' ? withSavedMarks(result, env, ctx, preload) : result;
   },
 };

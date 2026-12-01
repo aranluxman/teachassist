@@ -12,6 +12,7 @@ import {
   unlockDeviceSignIn,
 } from "./ta-client.js";
 import { deviceVerificationAvailable, deviceVerificationError } from "./device-sign-in.js";
+import { startProgress } from "./sign-in-progress.js";
 import { initMotion, motionEnabled, shake, replay } from "./motion.js";
 import { applyPreferences } from "./personalization.js";
 import { CONTACT_FORM_URL, CONTACT_EMAIL } from "./config.js";
@@ -239,16 +240,19 @@ form.addEventListener("submit", async (e) => {
   passkeyButton.disabled = true;
   submit.classList.add("is-busy");
   label.textContent = "Signing in…";
+  const progress = startProgress(document.getElementById("signin-progress"));
   // Shared computer: this tab keeps everything, and closing it clears it all.
   setSharedDevice(document.getElementById("shared-device").checked);
   try {
     await login(num, pass);
+    progress.opening();
     password.value = "";
     submit.classList.remove("is-busy");
     submit.classList.add("is-done");
     label.textContent = "Signed in ✓";
     return leaveTo("app.html");
   } catch (err) {
+    progress.stop();
     fail(err?.message || "Sign in failed.");
     document.getElementById("auth-error-code").textContent = /^TA_[A-Z_]+$/.test(err?.code || "") ? `Support code: ${err.code}` : "";
     if (err?.trace?.length) {

@@ -8,7 +8,7 @@
 // tab aggregates a weighted average per category as segmented bars.
 // ============================================================================
 
-import { achievementLevel, courseLabel, courseTitle, el, escapeHtml, fmtPercent, openSheet, trendChartEl } from "./courses.js";
+import { achievementLevel, courseLabel, courseTitle, el, escapeHtml, fmtPercent, openSheet, skeletonCards, trendChartEl } from "./courses.js";
 import { GLYPHS, arcGauge, glassButton, pageHeader, pager, pct } from "./ui-kit.js";
 import { fmtDay, fullCode, letterBadge, scheduleOf, shadeColors, subjectBadge, subjectStyle } from "./subjects.js";
 import { courseMeta, roomLabel } from "./course-names.js";
@@ -254,11 +254,17 @@ function teacherCard(course) {
 function buildEvals(evals, kind, course) {
   const frag = document.createElement("div");
   frag.className = "g-list";
-  if (!evals.length && course?.reportError) {
+  if (course?.evaluationsPending) {
+    frag.appendChild(el(`<p class="g-empty-note" role="status">Loading your latest assignments from TeachAssist…</p>`));
+    if (!evals.length) {
+      frag.appendChild(el(`<div class="g-list" aria-hidden="true">${skeletonCards(3)}</div>`));
+      return frag;
+    }
+  } else if (!evals.length && course?.reportError) {
     frag.appendChild(el(`<div class="card empty-inline" role="status"><b>Couldn't load your assignments</b>TeachAssist was too slow to send this course's report just now. Refresh in a minute to try again.</div>`));
     return frag;
   }
-  if (course?.evaluationsSaved) {
+  if (course?.evaluationsSaved && !course.evaluationsPending) {
     frag.appendChild(el(`<p class="g-empty-note">TeachAssist didn't send this course's assignments this time, so these are from your last sync.</p>`));
   }
   if (!evals.length) {
