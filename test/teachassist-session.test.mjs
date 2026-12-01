@@ -230,3 +230,10 @@ test('the real marks page, with its change-password form, is a signed-in page', 
     assert.equal(session.studentId,'567');assert.match(session.listHtml,/ENG1D1/);assert.match(session.cookie,/session_token=abc/);
   });
 });
+test('a report past its deadline fails as a timeout without another request', async()=>{
+  let calls=0;
+  await mocked(async()=>{calls++;return new Response('');},async()=>{
+    await assert.rejects(client.fetchWithSession(courseListUrl,{jar:{},trace:[]},loginUrl,Date.now()-1),err=>err.code==='TA_TIMEOUT');
+    assert.equal(calls,0);
+  });
+});

@@ -8,7 +8,7 @@
 // tab aggregates a weighted average per category as segmented bars.
 // ============================================================================
 
-import { achievementLevel, courseLabel, courseTitle, el, escapeHtml, fmtPercent, openSheet, trendChartEl } from "./courses.js";
+import { achievementLevel, courseLabel, courseTitle, el, escapeHtml, fmtPercent, openSheet, skeletonCards, trendChartEl } from "./courses.js";
 import { GLYPHS, arcGauge, glassButton, pageHeader, pager, pct } from "./ui-kit.js";
 import { fmtDay, fullCode, letterBadge, scheduleOf, shadeColors, subjectBadge, subjectStyle } from "./subjects.js";
 import { courseMeta, roomLabel } from "./course-names.js";
@@ -94,6 +94,7 @@ export async function openCourseDetail(container, course) {
   );
   const mark = displayMark(course);
   const kind = markKind(course);
+  const markLabel = kind === "midterm" ? "Midterm Mark" : kind === "estimate" ? "Estimated Mark" : course.saved ? "Last Saved Mark" : "Current Mark";
   const { period, room, term } = scheduleOf(course);
 
   // ── Header: back · code ──
@@ -110,7 +111,7 @@ export async function openCourseDetail(container, course) {
   // ── Pager: mark gauge · progression · course info ──
   const track = el(`<div class="g-pager" id="d-carousel"></div>`);
   const gaugePage = el(`
-    <section class="g-page g-hero" aria-label="${kind === "midterm" ? "Midterm mark" : kind === "estimate" ? "Estimated mark" : "Current mark"} ${mark == null ? "not available" : fmtPercent(mark)}">
+    <section class="g-page g-hero" aria-label="${markLabel} ${mark == null ? "not available" : fmtPercent(mark)}">
       <div class="g-gauge-wrap">
         <span class="g-hero-badge" aria-hidden="true">${subjectBadge(course.code)}</span>
         ${arcGauge(mark, { id: "course" })}
@@ -119,7 +120,7 @@ export async function openCourseDetail(container, course) {
           ${realMark(course.midterm) != null && kind !== "midterm" ? `<div class="g-delta">Midterm ${pct(course.midterm)}</div>` : ""}
         </div>
       </div>
-      <p class="g-caption">${kind === "midterm" ? "Midterm Mark" : kind === "estimate" ? "Estimated Mark" : "Current Mark"}</p>
+      <p class="g-caption">${markLabel}</p>
       ${mark != null && !marksHidden() ? `<p class="g-level private-mark">${achievementLevel(mark)}</p>` : ""}
     </section>`);
   track.appendChild(gaugePage);
@@ -253,11 +254,17 @@ function teacherCard(course) {
 function buildEvals(evals, kind, course) {
   const frag = document.createElement("div");
   frag.className = "g-list";
-  if (!evals.length && course?.reportError) {
+  if (course?.evaluationsPending) {
+    frag.appendChild(el(`<p class="g-empty-note" role="status">Loading your latest assignments from TeachAssist…</p>`));
+    if (!evals.length) {
+      frag.appendChild(el(`<div class="g-list" aria-hidden="true">${skeletonCards(3)}</div>`));
+      return frag;
+    }
+  } else if (!evals.length && course?.reportError) {
     frag.appendChild(el(`<div class="card empty-inline" role="status"><b>Couldn't load your assignments</b>TeachAssist was too slow to send this course's report just now. Refresh in a minute to try again.</div>`));
     return frag;
   }
-  if (course?.evaluationsSaved) {
+  if (course?.evaluationsSaved && !course.evaluationsPending) {
     frag.appendChild(el(`<p class="g-empty-note">TeachAssist didn't send this course's assignments this time, so these are from your last sync.</p>`));
   }
   if (!evals.length) {
@@ -265,6 +272,8 @@ function buildEvals(evals, kind, course) {
       el(`<div class="card empty-inline" role="status"><b>No evaluations yet</b>${
         kind === "midterm"
           ? "Showing the midterm mark — individual assessments aren't posted yet."
+          : course?.saved
+            ? "TeachAssist is hiding this course's mark right now, so this is the last one it showed."
           : kind === "current"
             ? "TeachAssist shows a mark for this course but no individual assessments yet."
             : 'Nothing has been posted for this course yet, or it shows "please see teacher" on TeachAssist.'

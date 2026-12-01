@@ -16,6 +16,28 @@ import { mergeMarks, hasMark, savedCourses, cleanDreams, cleanGoals, storeKeyKin
   const [clean] = mergeMarks([{ code: 'CHC2DF', currentMark: 84.8, evaluations: [] }], saved).courses;
   assert.deepEqual(clean.evaluations, []);
 }
+// Midterms: a teacher hides the current mark and only the midterm is left.
+{
+  const test1 = { name: 'Test 1', percent: 91 };
+  const saved = [{ code: 'SNC2D1-8', currentMark: 91, midterm: null, evaluations: [test1] }];
+  const hidden = { code: 'SNC2D1-8', currentMark: null, midterm: 94, evaluations: [] };
+  const kept = mergeMarks([hidden], saved);
+  const want = { ...hidden, currentMark: 91, saved: true, evaluations: [test1], evaluationsSaved: true };
+  assert.deepEqual(kept.courses, [want], 'the last current mark and assessments survive a midterm');
+  assert.deepEqual(mergeMarks([hidden], kept.courses).courses, [want], 'and survive every later refresh');
+  const back = { code: 'SNC2D1-8', currentMark: 92, midterm: 94, evaluations: [test1, { name: 'Test 2', percent: 93 }] };
+  assert.deepEqual(mergeMarks([back], kept.courses).courses, [back], 'live marks take over again when the teacher shows them');
+  assert.deepEqual(mergeMarks([hidden], []).courses, [hidden], 'a first sign-in with only a midterm shows it');
+  const [estimate] = mergeMarks([hidden], [{ code: 'SNC2D1-8', currentMark: null, midterm: null, evaluations: [test1] }]).courses;
+  assert.deepEqual([estimate.currentMark, estimate.midterm, estimate.evaluations], [null, 94, [test1]], 'assessments alone survive too');
+}
+// A quick sign-in hasn't loaded assignments: keep the saved ones meanwhile.
+{
+  const test1 = { name: 'Test 1', percent: 91 };
+  const [c] = mergeMarks([{ code: 'SNC2D1-8', currentMark: 92, midterm: null, evaluations: [], evaluationsPending: true }],
+    [{ code: 'SNC2D1-8', currentMark: 91, evaluations: [test1] }]).courses;
+  assert.deepEqual([c.currentMark, c.evaluations, c.evaluationsPending], [92, [test1], true]);
+}
 // Which key cloud saving uses is reported by type only, never by value.
 // Fake legacy JWT keys, built here so no key-shaped string sits in the repo.
 const fakeJwt = (role) => ['header', btoa(JSON.stringify({ role })).replace(/=+$/, ''), 'sig'].join('.');
@@ -84,6 +106,8 @@ const rows = new Map();
 let supabaseDown = false;
 let taEmpty = false;
 let taZero = false;
+let taReports = false;
+let reportCalls = 0;
 let taCalls = 0;
 const calls = [];
 const upstream = async (request) => {
@@ -108,9 +132,11 @@ const upstream = async (request) => {
     return new Response('', { status: 302, headers: { 'set-cookie': `session_token=${username}; Path=/`, location: `https://ta.yrdsb.ca/live/students/listReports.php?student_id=${username}` } });
   }
   if (url.pathname.endsWith('listReports.php')) {
+    if (taReports) return new Response('<table><tr><td>ENG4U-01</td><td><a href="viewReport.php?subject_id=7&student_id=111">current mark = 83%</a></td></tr></table>');
     if (taZero) return new Response('<table><tr><td>ENG4U-01</td><td>current mark = 0%</td></tr><tr><td>SNC2D1-01</td><td>current mark = 90%</td></tr></table>');
     return new Response(taEmpty ? '<html><body><table></table></body></html>' : '<table><tr><td>ENG4U-01</td><td>current mark = 81%</td></tr></table>');
   }
+  if (url.pathname.includes('viewReport')) { reportCalls++; return new Response('<html><body></body></html>'); }
   throw new Error(`Unexpected upstream request ${url}`);
 };
 const base = 'https://teachassist.pages.dev';
@@ -164,6 +190,22 @@ try {
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(rows.get(subject).marks.find((c) => c.code === 'ENG4U').currentMark, 81, 'the 0% never overwrites the saved mark');
   taZero = false;
+
+  // Quick sign-in: the course list only, with saved marks filled in, and never saved.
+  taReports = true;
+  const savedBefore = JSON.stringify(rows.get(subject).marks);
+  const quickRes = await mf.dispatchFetch(`${base}/api/marks`, { method: 'POST', headers: { Origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ username: '111', password: 'pw', quick: true }) });
+  const quickCourse = (await quickRes.json()).find((c) => c.code === 'ENG4U');
+  assert.deepEqual([quickCourse.currentMark, quickCourse.evaluationsPending], [83, true]);
+  assert.ok(quickRes.headers.get('X-TeachAssist-Cred'), 'a quick sign-in still issues a saved login');
+  assert.equal(reportCalls, 0, 'a quick sign-in opens no reports');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(JSON.stringify(rows.get(subject).marks), savedBefore, 'a quick sign-in is never saved');
+  const fullCourse = (await signIn('111')).body.find((c) => c.code === 'ENG4U');
+  assert.ok(reportCalls > 0 && !('evaluationsPending' in fullCourse), 'the full load opens the reports');
+  await new Promise((r) => setTimeout(r, 50));
+  taReports = false;
+  rows.get(subject).marks = JSON.parse(savedBefore);
 
   // Supabase down → sign-in still works with live marks.
   supabaseDown = true;

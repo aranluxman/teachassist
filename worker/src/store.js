@@ -101,8 +101,8 @@ export function withoutZeroMarks(c) {
  * Worth keeping: a real mark, or posted assessments (TeachAssist can list
  * marked work while hiding the course mark, and the app estimates it).
  */
-export const hasData = (c) =>
-  hasMark(c) || (Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0));
+const hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+export const hasData = (c) => hasMark(c) || hasWork(c);
 
 /** Saved courses that still have a real mark or posted assessments, cleaned of old 0% values. */
 export function savedCourses(saved) {
@@ -111,8 +111,9 @@ export function savedCourses(saved) {
 
 /**
  * Combine fresh TeachAssist data with the last saved snapshot so a student
- * never loses a mark: a course with no mark now (or a 0%) keeps its last real
- * one, a course TeachAssist stopped listing stays with its last mark, and when
+ * never loses a mark: a course whose current mark is hidden (blank, a 0%, or
+ * only a midterm) keeps its last current mark and assessments, a course
+ * TeachAssist stopped listing stays with its last mark, and when
  * TeachAssist returns nothing at all the saved snapshot is returned.
  * `stale` says the whole answer is the saved copy (TeachAssist had no marks).
  */
@@ -123,18 +124,23 @@ export function mergeMarks(fresh, saved) {
   // One course falling back (a 0% or a blank) is flagged on that course only;
   // the rest are live, so the screen still reads "Updated just now".
   const courses = now.map((c) => {
-    // A report that failed to load (reportError) must not wipe the
-    // assignments we already had for that course.
-    if (c.reportError && !c.evaluations?.length) {
-      const before = old.find((o) => o.code === c.code);
-      if (before?.evaluations?.length) c = { ...c, evaluations: before.evaluations, evaluationsSaved: true };
-    }
-    if (hasMark(c)) return c;
     const before = old.find((o) => o.code === c.code);
     if (!before) return c;
-    // No mark saved either: the fresh assessments are the best we have.
-    if (!hasMark(before) && c.evaluations?.length) return c;
-    return { ...c, saved: true, currentMark: before.currentMark ?? null, midterm: before.midterm ?? null, evaluations: c.evaluations?.length ? c.evaluations : before.evaluations || [] };
+    // Neither a report that failed to load (reportError) nor a teacher hiding
+    // the course ("Please see teacher") may wipe the assignments we had. A live
+    // current mark with no assignments is shown as it is.
+    const live = realMark(c.currentMark);
+    if ((c.reportError || c.evaluationsPending || !live) && !hasWork(c) && hasWork(before)) {
+      c = { ...c, evaluations: before.evaluations, evaluationsSaved: true };
+    }
+    if (live) return c;
+    // A midterm is a one-time mark: show it, but it never replaces the last
+    // current mark.
+    const midterm = c.midterm ?? before.midterm ?? null;
+    if (realMark(before.currentMark)) return { ...c, saved: true, currentMark: before.currentMark, midterm };
+    if (hasMark(c)) return c;
+    // No current mark saved either: fresh assessments are the best we have.
+    return { ...c, midterm, ...(hasWork(c) && !c.evaluationsSaved ? {} : { saved: true }) };
   });
   // Kept courses are flagged `saved` so the app can say the mark is from
   // TeachAssist's past, without marking the whole screen as a saved copy.
@@ -146,9 +152,10 @@ export function mergeMarks(fresh, saved) {
  * Called by the Pages entry after a successful student sign-in. Saves the
  * latest marks and, when TeachAssist came back empty, answers with the last
  * saved ones. Never throws: if Supabase is unavailable the original response
- * is returned unchanged.
+ * is returned unchanged. `preload` is that student's row already on its way:
+ * a promise of { subject, row }, used only if it is the signed-in student's.
  */
-export async function withSavedMarks(response, env, ctx) {
+export async function withSavedMarks(response, env, ctx, preload = null) {
   try {
     if (!storeConfigured(env) || !response.ok) return response;
     const token = response.headers.get('X-TeachAssist-Session');
@@ -156,9 +163,12 @@ export async function withSavedMarks(response, env, ctx) {
     if (!session?.subject) return response;
     const fresh = await response.clone().json();
     if (!Array.isArray(fresh)) return response;
-    const row = await loadRow(env, session.subject);
+    const early = await preload;
+    const row = early?.subject === session.subject ? early.row : await loadRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
-    if (fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
+    // A quick sign-in has no assignments yet: never a copy worth saving.
+    const partial = fresh.some((c) => c?.evaluationsPending);
+    if (!partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
       ctx?.waitUntil?.(saveRow(env, session.subject, { marks: courses, marks_at: new Date().toISOString() }));
     }
     if (!stale && JSON.stringify(courses) === JSON.stringify(fresh)) return response;

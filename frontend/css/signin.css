@@ -1060,6 +1060,53 @@ dialog.sheet::before {
 }
 
 /* ── Accessibility ───────────────────────────────────────────────────────── */
+/* ── Sign-in progress ── */
+.signin-progress {
+  margin-top: 14px;
+  font-size: 0.9rem;
+}
+.signin-progress ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.signin-progress li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0.55;
+}
+.signin-progress li::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--rim);
+  border-radius: 50%;
+}
+.signin-progress li.is-active,
+.signin-progress li.is-done {
+  opacity: 1;
+}
+.signin-progress li.is-done::before {
+  background: var(--mint);
+  border-color: var(--mint);
+}
+.signin-progress li.is-active::before {
+  border-top-color: var(--mint);
+  animation: signin-progress-spin 0.9s linear infinite;
+}
+.signin-progress p:empty {
+  display: none;
+}
+@keyframes signin-progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ribbon,
   .ribbon path,
@@ -1070,6 +1117,7 @@ dialog.sheet::before {
   .glass-card,
   .feature-pill,
   .btn-primary::before,
+  .signin-progress li::before,
   dialog.sheet,
   dialog.sheet::backdrop {
     animation: none !important;

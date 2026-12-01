@@ -71,6 +71,8 @@ const SESSION_COOKIE_NAME = "session_token";
 // When true, the Worker also opens each course's report page and parses the
 // per-assessment evaluation rows. Set false for a faster, marks-only response.
 const FETCH_REPORTS = true;
+// Time allowed for all the reports together, after the course list.
+const REPORTS_MS = 15000;
 
 // --- HTML parsing knobs -----------------------------------------------------
 // TeachAssist colour-codes each strand (weight category) cell on the report
@@ -188,6 +190,7 @@ export default {
 
     // A missing or malformed POST must NEVER fall back to the owner's secrets.
     let creds = null;
+    let quick = false;
     if (request.method === "POST") {
       try {
         const reader = request.body?.getReader();
@@ -206,6 +209,7 @@ export default {
         const b = JSON.parse(new TextDecoder().decode(bytes));
         if (typeof b?.username !== "string" || !/^\d{1,20}$/.test(b.username.trim())) throw new Error();
         const username = b.username.trim();
+        quick = b.quick === true;
         if (typeof b.password === "string" && b.password && b.password.length <= 1024) {
           creds = { username, password: b.password };
         } else if (typeof b.cred === "string" && b.cred) {
@@ -294,7 +298,7 @@ export default {
       }
 
       // Scrape only the selected account and return its marks.
-      const out = await scrapeMarks(env, creds);
+      const out = await scrapeMarks(env, creds, { quick });
       // Only the owner GET/cron writes the shared owner cache. Student responses
       // are returned directly and are never stored in that cache.
       if (request.method === "GET") storeMarks(env, ctx, out);
@@ -348,8 +352,10 @@ export default {
  *
  * @param {{ TA_USERNAME?: string, TA_PASSWORD?: string }} env
  * @param {{ username: string, password: string }|null} creds
+ * @param {{ quick?: boolean }} [options]  quick: stop after the course list, so
+ *   a first sign-in can open the app before any report is fetched
  */
-async function scrapeMarks(env, creds) {
+async function scrapeMarks(env, creds, { quick = false } = {}) {
   // 1 + 2: log in; capture the session cookie + student_id.
   const session = await login(env, creds);
 
@@ -365,7 +371,9 @@ async function scrapeMarks(env, creds) {
   if (DEBUG) console.log(`Parsed ${courses.length} courses`);
 
   // 5: optionally fetch + parse each course's evaluation rows.
-  if (FETCH_REPORTS) {
+  if (FETCH_REPORTS && !quick) {
+    // One slow report must not hold up every other course.
+    const reportsBy = Date.now() + REPORTS_MS;
     await Promise.all(
       courses.map(async (c) => {
         if (!c.subjectId || !c.studentId) {
@@ -378,8 +386,8 @@ async function scrapeMarks(env, creds) {
             `&student_id=${encodeURIComponent(c.studentId)}`;
           // TeachAssist is often slow; one failed report gets a second try
           // instead of silently showing the course with no assignments.
-          const reportHtml = await fetchWithSession(reportUrl, session, COURSE_LIST_URL)
-            .catch(() => fetchWithSession(reportUrl, session, COURSE_LIST_URL));
+          const reportHtml = await fetchWithSession(reportUrl, session, COURSE_LIST_URL, reportsBy)
+            .catch(() => fetchWithSession(reportUrl, session, COURSE_LIST_URL, reportsBy));
           // Prefer the per-assignment table; fall back to category rows only
           // if there are no assignments and no OE tasks (below).
           c.evaluations = parseAssignments(reportHtml);
@@ -393,11 +401,14 @@ async function scrapeMarks(env, creds) {
               const oeHtml = await fetchWithSession(
                 reportUrl.replace(REPORT_URL_BASE, OE_REPORT_URL_BASE),
                 session,
-                COURSE_LIST_URL
+                COURSE_LIST_URL,
+                reportsBy
               );
               c.evaluations = parseOEEvaluations(oeHtml);
-            } catch {
-              // Not an OE course (or the page failed): keep the empty list.
+            } catch (err) {
+              // Not an OE course: keep the empty list. Out of time is not the
+              // same as "nothing posted", so the saved assignments are kept.
+              if (err?.code === "TA_TIMEOUT") c.reportError = safeMessage(err);
             }
           }
           if (!c.evaluations.length) c.evaluations = await parseEvaluations(reportHtml);
@@ -419,6 +430,7 @@ async function scrapeMarks(env, creds) {
     currentMark: realMark(c.currentMark),
     midterm: realMark(c.midterm),
     evaluations: c.evaluations,
+    ...(quick && c.subjectId ? { evaluationsPending: true } : {}),
     ...(c.reportError ? { reportError: c.reportError } : {}),
   }));
 }

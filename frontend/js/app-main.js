@@ -5,7 +5,7 @@ import { registerServiceWorker } from "./install.js";
 import { renderProfile } from "./profile.js";
 import { startNotificationChecks } from "./notifications.js";
 import { requireLogin, getCourses } from "./ta-client.js";
-import { renderCourses, courseLabel } from "./courses.js";
+import { renderCourses, courseLabel, withoutPending } from "./courses.js";
 import { renderSchoolMap } from "./schools.js";
 import { renderVolunteer } from "./volunteer.js";
 import { renderNotes } from "./notes.js";
@@ -59,6 +59,15 @@ function showScreen(name) {
 // so refresh, Back and bookmarks land where you were. AppNav only
 // changes the hash; the hashchange handler does the rendering.
 let pendingCourse = null;
+/** Opened before its assignments arrived: redraw it once they do (or can't). */
+async function fillInWhenLoaded(course, arg) {
+  const full = await getCourses().then(
+    (all) => all.find((c) => c.code === course.code) || withoutPending(course),
+    () => withoutPending(course),
+  );
+  const here = parseRoute(location.hash);
+  if (currentScreen === "detail" && here.screen === "course" && here.arg === arg) openCourseDetail(screens.detail, full);
+}
 async function render({ screen, arg }) {
   if (screen === "course") {
     let course = pendingCourse && courseLabel(pendingCourse) === arg.toUpperCase() ? pendingCourse : null;
@@ -68,6 +77,7 @@ async function render({ screen, arg }) {
     }
     if (!course) { go("courses", "", { replace: true }); return render({ screen: "courses" }); }
     showScreen("detail");
+    if (course.evaluationsPending) fillInWhenLoaded(course, arg);
     return openCourseDetail(screens.detail, course);
   }
   showScreen(screen);

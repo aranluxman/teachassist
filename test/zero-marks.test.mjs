@@ -51,6 +51,14 @@ test('a 0% shows the last real mark this device saw, labelled as saved', () => {
   assert.equal(displayMark(lastRealMarks(dashboard, []).find((c) => c.code === 'CHC2DF')), null);
 });
 
+test('a midterm-only course shows the last current mark this device saw', () => {
+  const science = { code: 'SNC2D1', currentMark: null, midterm: 94, evaluations: [] };
+  const history = [{ marks: { SNC2D1: 94.7 } }, { marks: { SNC2D1: 94 } }];
+  const [c] = lastRealMarks([science], history);
+  assert.deepEqual([displayMark(c), markKind(c), c.saved, c.midterm], [94.7, 'current', true, 94]);
+  assert.equal(markKind(lastRealMarks([science], [{ marks: { SNC2D1: 94 } }])[0]), 'midterm', 'only midterms recorded: nothing better to show');
+});
+
 test('old 0% snapshots are cleaned out of the chart and the inbox', () => {
   localStorage.setItem('ta-tools:111:history:srv', JSON.stringify([
     { date: '2026-10-08T09:00:00Z', marks: { SNC2D1: 94.7, CHC2DF: 86 }, overall: 90.35 },

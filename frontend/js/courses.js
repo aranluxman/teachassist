@@ -268,6 +268,10 @@ export function skeletonCards(n = 4) {
 
 // ─────────────────────────── Courses rendering ─────────────────────────────
 
+/** A course whose assignments never arrived: say so instead of "Loading…". */
+export const withoutPending = ({ evaluationsPending, ...c }) =>
+  evaluationsPending ? { ...c, reportError: "not loaded" } : c;
+
 /** Render the Courses screen. Pass {refresh:true} to re-scrape from TeachAssist. */
 let loads = 0;
 /**
@@ -308,10 +312,10 @@ export async function renderCourses(container, { refresh = false, saved = null }
       const current = () => container.isConnected && container.dataset.load === load;
       if (copy && !hasLiveCourses() && current()) {
         const when = copy.savedAt ? relativeUpdated(copy.savedAt).replace(/^Updated\s*/i, "") : "";
-        renderCourses(container, { saved: { courses: copy.courses, status: `${when ? `Saved ${when}` : "Saved marks"}…` } });
+        renderCourses(container, { saved: { courses: copy.courses, status: copy.courses.some((c) => c.evaluationsPending) ? "Loading assignments…" : `${when ? `Saved ${when}` : "Saved marks"}…` } });
         live.then(
           () => current() && renderCourses(container),
-          () => current() && renderCourses(container, { saved: { courses: copy.courses, status: "Saved · tap to retry" } }),
+          () => current() && renderCourses(container, { saved: { courses: copy.courses.map(withoutPending), status: "Saved · tap to retry" } }),
         );
         return;
       }
@@ -432,7 +436,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
         ${subjectBadge(c.code || label)}
         <span class="g-row-main">
           <b>${escapeHtml(title)}</b>
-          <small>${escapeHtml([label, teacher, c.saved ? "Last saved mark" : markKind(c) === "estimate" ? "Estimated" : ""].filter(Boolean).join(" · "))}</small>
+          <small>${escapeHtml([label, teacher, c.evaluationsPending && big == null ? "Loading…" : c.saved ? "Last saved mark" : markKind(c) === "estimate" ? "Estimated" : ""].filter(Boolean).join(" · "))}</small>
         </span>
         <span class="g-row-value cc-mark">${pct(big)}</span>
         <span class="g-chev">${GLYPHS.chevron}</span>

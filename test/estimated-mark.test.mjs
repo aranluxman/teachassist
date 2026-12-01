@@ -27,6 +27,17 @@ test('a real TeachAssist mark always wins over the estimate', () => {
   assert.equal(markKind({ ...french, currentMark: 81 }), 'current');
 });
 
+test('posted assignments beat a midterm, category summary rows do not', () => {
+  assert.equal(displayMark({ ...french, midterm: 87 }), 64.6);
+  assert.equal(markKind({ ...french, midterm: 87 }), 'estimate');
+  const summary = { midterm: 87, evaluations: [
+    { name: 'Knowledge/Understanding', category: 'Knowledge/Understanding', percent: 88, weight: 20 },
+    { name: 'Final/Culminating', category: 'Final/Culminating', percent: 0, weight: 30 },
+  ] };
+  assert.equal(displayMark(summary), 87, 'a 0% final that has not happened must not sink the mark');
+  assert.equal(markKind(summary), 'midterm');
+});
+
 test('no marked work means no estimate', () => {
   assert.equal(estimatedMark({ evaluations: [] }), null);
   assert.equal(markKind({ currentMark: null, evaluations: [] }), '');

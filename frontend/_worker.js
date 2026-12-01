@@ -320,11 +320,11 @@ function createTeachAssistSession({ origin, loginUrl, courseListUrl, fields, use
       throw err;
     }
   }
-  async function fetchWithSession2(targetUrl, session, referer) {
+  async function fetchWithSession2(targetUrl, session, referer, by = Infinity) {
     const trace = session.trace;
     try {
       const url = safeUrl(targetUrl, origin);
-      const deadline = Date.now() + 12e3;
+      const deadline = Math.min(Date.now() + 12e3, by);
       const response = await request(url.href, { method: "GET", headers: { cookie: cookieHeader(session.jar), referer } }, deadline, trace);
       const landed = await follow(response, url, session.jar, { deadline, trace });
       session.cookie = cookieHeader(session.jar);
@@ -470,6 +470,7 @@ var LOGIN_FIELDS = {
 };
 var SESSION_COOKIE_NAME = "session_token";
 var FETCH_REPORTS = true;
+var REPORTS_MS = 15e3;
 var STRAND_COLOURS = {
   ffffaa: "Knowledge/Understanding",
   c0fea4: "Thinking",
@@ -556,6 +557,7 @@ var index_default = {
       }
     }
     let creds = null;
+    let quick = false;
     if (request.method === "POST") {
       try {
         const reader = request.body?.getReader();
@@ -580,6 +582,7 @@ var index_default = {
         const b = JSON.parse(new TextDecoder().decode(bytes));
         if (typeof b?.username !== "string" || !/^\d{1,20}$/.test(b.username.trim())) throw new Error();
         const username = b.username.trim();
+        quick = b.quick === true;
         if (typeof b.password === "string" && b.password && b.password.length <= 1024) {
           creds = { username, password: b.password };
         } else if (typeof b.cred === "string" && b.cred) {
@@ -644,7 +647,7 @@ var index_default = {
         );
         return text(html);
       }
-      const out = await scrapeMarks(env, creds);
+      const out = await scrapeMarks(env, creds, { quick });
       if (request.method === "GET") storeMarks(env, ctx, out);
       const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username)) : "";
       const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, creds.loginId) : "";
@@ -675,7 +678,7 @@ ${err.trace.join("\n")}`);
     ctx.waitUntil(runDailySync(env));
   }
 };
-async function scrapeMarks(env, creds) {
+async function scrapeMarks(env, creds, { quick = false } = {}) {
   const session = await login(env, creds);
   const listUrl = `${COURSE_LIST_URL}?student_id=${encodeURIComponent(session.studentId)}`;
   const listHtml = session.listHtml ?? await fetchWithSession(listUrl, session, LOGIN_URL);
@@ -683,7 +686,8 @@ async function scrapeMarks(env, creds) {
   const courses = await parseCourseList(listHtml);
   for (const c of courses) c.studentId = c.studentId || session.studentId;
   if (DEBUG) console.log(`Parsed ${courses.length} courses`);
-  if (FETCH_REPORTS) {
+  if (FETCH_REPORTS && !quick) {
+    const reportsBy = Date.now() + REPORTS_MS;
     await Promise.all(
       courses.map(async (c) => {
         if (!c.subjectId || !c.studentId) {
@@ -692,7 +696,7 @@ async function scrapeMarks(env, creds) {
         }
         try {
           const reportUrl = `${REPORT_URL_BASE}?subject_id=${encodeURIComponent(c.subjectId)}&student_id=${encodeURIComponent(c.studentId)}`;
-          const reportHtml = await fetchWithSession(reportUrl, session, COURSE_LIST_URL).catch(() => fetchWithSession(reportUrl, session, COURSE_LIST_URL));
+          const reportHtml = await fetchWithSession(reportUrl, session, COURSE_LIST_URL, reportsBy).catch(() => fetchWithSession(reportUrl, session, COURSE_LIST_URL, reportsBy));
           c.evaluations = parseAssignments(reportHtml);
           const cm = parseReportCourseMark(reportHtml);
           if (cm != null && c.currentMark == null) c.currentMark = cm;
@@ -701,10 +705,12 @@ async function scrapeMarks(env, creds) {
               const oeHtml = await fetchWithSession(
                 reportUrl.replace(REPORT_URL_BASE, OE_REPORT_URL_BASE),
                 session,
-                COURSE_LIST_URL
+                COURSE_LIST_URL,
+                reportsBy
               );
               c.evaluations = parseOEEvaluations(oeHtml);
-            } catch {
+            } catch (err) {
+              if (err?.code === "TA_TIMEOUT") c.reportError = safeMessage(err);
             }
           }
           if (!c.evaluations.length) c.evaluations = await parseEvaluations(reportHtml);
@@ -723,6 +729,7 @@ async function scrapeMarks(env, creds) {
     currentMark: realMark(c.currentMark),
     midterm: realMark(c.midterm),
     evaluations: c.evaluations,
+    ...quick && c.subjectId ? { evaluationsPending: true } : {},
     ...c.reportError ? { reportError: c.reportError } : {}
   }));
 }
@@ -1148,7 +1155,8 @@ function withoutZeroMarks(c) {
   for (const k of ["currentMark", "midterm"]) if (out[k] != null && !realMark2(out[k])) out[k] = null;
   return out;
 }
-var hasData = (c) => hasMark(c) || Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+var hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+var hasData = (c) => hasMark(c) || hasWork(c);
 function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];
 }
@@ -1157,20 +1165,22 @@ function mergeMarks(fresh, saved) {
   const old = savedCourses(saved);
   if (!now.some(hasData)) return old.length ? { courses: old, stale: true } : { courses: now, stale: false };
   const courses = now.map((c) => {
-    if (c.reportError && !c.evaluations?.length) {
-      const before2 = old.find((o) => o.code === c.code);
-      if (before2?.evaluations?.length) c = { ...c, evaluations: before2.evaluations, evaluationsSaved: true };
-    }
-    if (hasMark(c)) return c;
     const before = old.find((o) => o.code === c.code);
     if (!before) return c;
-    if (!hasMark(before) && c.evaluations?.length) return c;
-    return { ...c, saved: true, currentMark: before.currentMark ?? null, midterm: before.midterm ?? null, evaluations: c.evaluations?.length ? c.evaluations : before.evaluations || [] };
+    const live = realMark2(c.currentMark);
+    if ((c.reportError || c.evaluationsPending || !live) && !hasWork(c) && hasWork(before)) {
+      c = { ...c, evaluations: before.evaluations, evaluationsSaved: true };
+    }
+    if (live) return c;
+    const midterm = c.midterm ?? before.midterm ?? null;
+    if (realMark2(before.currentMark)) return { ...c, saved: true, currentMark: before.currentMark, midterm };
+    if (hasMark(c)) return c;
+    return { ...c, midterm, ...hasWork(c) && !c.evaluationsSaved ? {} : { saved: true } };
   });
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
   return { courses: [...courses, ...gone], stale: false };
 }
-async function withSavedMarks(response, env, ctx) {
+async function withSavedMarks(response, env, ctx, preload = null) {
   try {
     if (!storeConfigured(env) || !response.ok) return response;
     const token = response.headers.get("X-TeachAssist-Session");
@@ -1178,9 +1188,11 @@ async function withSavedMarks(response, env, ctx) {
     if (!session?.subject) return response;
     const fresh = await response.clone().json();
     if (!Array.isArray(fresh)) return response;
-    const row = await loadRow(env, session.subject);
+    const early = await preload;
+    const row = early?.subject === session.subject ? early.row : await loadRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
-    if (fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
+    const partial = fresh.some((c) => c?.evaluationsPending);
+    if (!partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
       ctx?.waitUntil?.(saveRow(env, session.subject, { marks: courses, marks_at: (/* @__PURE__ */ new Date()).toISOString() }));
     }
     if (!stale && JSON.stringify(courses) === JSON.stringify(fresh)) return response;
@@ -1668,6 +1680,7 @@ var pages_default = {
     const headers = new Headers(request.headers);
     headers.delete("Origin");
     headers.delete("x-api-key");
+    const preload = student && storeConfigured(env) ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, row: await loadRow(env, subject) })).catch(() => null) : null;
     const internalRequest = new Request(request, { headers });
     const response = await index_default.fetch(internalRequest, {
       API_KEY: env.API_KEY,
@@ -1688,7 +1701,7 @@ var pages_default = {
       if (ctx?.waitUntil) ctx.waitUntil(counted);
       else await counted;
     }
-    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx) : result;
+    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload) : result;
   }
 };
 export {
