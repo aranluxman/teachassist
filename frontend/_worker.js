@@ -1148,7 +1148,8 @@ function withoutZeroMarks(c) {
   for (const k of ["currentMark", "midterm"]) if (out[k] != null && !realMark2(out[k])) out[k] = null;
   return out;
 }
-var hasData = (c) => hasMark(c) || Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+var hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+var hasData = (c) => hasMark(c) || hasWork(c);
 function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];
 }
@@ -1157,15 +1158,17 @@ function mergeMarks(fresh, saved) {
   const old = savedCourses(saved);
   if (!now.some(hasData)) return old.length ? { courses: old, stale: true } : { courses: now, stale: false };
   const courses = now.map((c) => {
-    if (c.reportError && !c.evaluations?.length) {
-      const before2 = old.find((o) => o.code === c.code);
-      if (before2?.evaluations?.length) c = { ...c, evaluations: before2.evaluations, evaluationsSaved: true };
-    }
-    if (hasMark(c)) return c;
     const before = old.find((o) => o.code === c.code);
     if (!before) return c;
-    if (!hasMark(before) && c.evaluations?.length) return c;
-    return { ...c, saved: true, currentMark: before.currentMark ?? null, midterm: before.midterm ?? null, evaluations: c.evaluations?.length ? c.evaluations : before.evaluations || [] };
+    const live = realMark2(c.currentMark);
+    if ((c.reportError || !live) && !hasWork(c) && hasWork(before)) {
+      c = { ...c, evaluations: before.evaluations, evaluationsSaved: true };
+    }
+    if (live) return c;
+    const midterm = c.midterm ?? before.midterm ?? null;
+    if (realMark2(before.currentMark)) return { ...c, saved: true, currentMark: before.currentMark, midterm };
+    if (hasMark(c)) return c;
+    return { ...c, midterm, ...hasWork(c) && !c.evaluationsSaved ? {} : { saved: true } };
   });
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
   return { courses: [...courses, ...gone], stale: false };

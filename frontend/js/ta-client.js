@@ -181,12 +181,21 @@ export function enterDemo() {
 
 // ---- marks helpers ---------------------------------------------------------
 /**
- * The mark to show for a course: live current mark, else midterm, else null.
+ * The mark to show for a course: the current mark (live, or the last saved
+ * one), else an estimate from posted assignments, else the midterm, else null.
  * A 0% is a teacher's placeholder, not a mark, so it counts as no mark.
  */
 export function displayMark(c) {
-  return realMark(c?.currentMark) ?? realMark(c?.midterm) ?? estimatedMark(c);
+  const kind = markKind(c);
+  if (kind === "current") return realMark(c.currentMark);
+  if (kind === "midterm") return realMark(c.midterm);
+  return kind === "estimate" ? estimatedMark(c) : null;
 }
+/**
+ * Real assignments carry per-strand marks. Category summary rows don't, and
+ * include 0% for parts not done yet, so they can't outrank a midterm.
+ */
+const hasAssignments = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Array.isArray(e?.strands) && e.strands.length);
 /**
  * When TeachAssist hides the mark ("Please see teacher") but lists marked
  * work, estimate it the way TeachAssist does: average each category
@@ -215,9 +224,10 @@ export function estimatedMark(c) {
   const avgs = (weighted.length ? weighted : all).map((g) => (g.w > 0 ? g.sum / g.w : g.plain / g.n));
   return Math.round((avgs.reduce((a, b) => a + b, 0) / avgs.length) * 10) / 10;
 }
-/** "current" / "midterm" / "" — which value displayMark returned. */
+/** "current" / "estimate" / "midterm" / "" — which value displayMark returned. */
 export function markKind(c) {
   if (realMark(c?.currentMark) != null) return "current";
+  if (hasAssignments(c) && realMark(estimatedMark(c)) != null) return "estimate";
   if (realMark(c?.midterm) != null) return "midterm";
   if (estimatedMark(c) != null) return "estimate";
   return "";
@@ -389,17 +399,20 @@ async function fetchCourses(account, refresh) {
 }
 
 /**
- * A course TeachAssist shows with no mark (or 0%), that the server had no
- * saved mark for either, gets the last real mark this device recorded for it,
+ * A course TeachAssist shows with no mark (or 0%, or only a midterm), that the
+ * server had no saved mark for either, gets the last real mark this device recorded for it,
  * flagged `saved` so the card says "Last saved mark".
  */
 export function lastRealMarks(courses, snapshots) {
   if (!Array.isArray(courses)) return courses;
   return courses.map((c) => {
-    if (!c || displayMark(c) != null) return c;
+    const kind = c ? markKind(c) : "current";
+    if (kind === "current" || kind === "estimate") return c;
+    const midterm = realMark(c.midterm);
     for (let i = snapshots.length - 1; i >= 0; i--) {
       const m = realMark(snapshots[i].marks?.[c.code]);
-      if (m != null) return { ...c, currentMark: m, saved: true };
+      // History recorded while only the midterm was showing isn't a current mark.
+      if (m != null && m !== midterm) return { ...c, currentMark: m, saved: true };
     }
     return c;
   });

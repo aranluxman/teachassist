@@ -94,6 +94,7 @@ export async function openCourseDetail(container, course) {
   );
   const mark = displayMark(course);
   const kind = markKind(course);
+  const markLabel = kind === "midterm" ? "Midterm Mark" : kind === "estimate" ? "Estimated Mark" : course.saved ? "Last Saved Mark" : "Current Mark";
   const { period, room, term } = scheduleOf(course);
 
   // ── Header: back · code ──
@@ -110,7 +111,7 @@ export async function openCourseDetail(container, course) {
   // ── Pager: mark gauge · progression · course info ──
   const track = el(`<div class="g-pager" id="d-carousel"></div>`);
   const gaugePage = el(`
-    <section class="g-page g-hero" aria-label="${kind === "midterm" ? "Midterm mark" : kind === "estimate" ? "Estimated mark" : "Current mark"} ${mark == null ? "not available" : fmtPercent(mark)}">
+    <section class="g-page g-hero" aria-label="${markLabel} ${mark == null ? "not available" : fmtPercent(mark)}">
       <div class="g-gauge-wrap">
         <span class="g-hero-badge" aria-hidden="true">${subjectBadge(course.code)}</span>
         ${arcGauge(mark, { id: "course" })}
@@ -119,7 +120,7 @@ export async function openCourseDetail(container, course) {
           ${realMark(course.midterm) != null && kind !== "midterm" ? `<div class="g-delta">Midterm ${pct(course.midterm)}</div>` : ""}
         </div>
       </div>
-      <p class="g-caption">${kind === "midterm" ? "Midterm Mark" : kind === "estimate" ? "Estimated Mark" : "Current Mark"}</p>
+      <p class="g-caption">${markLabel}</p>
       ${mark != null && !marksHidden() ? `<p class="g-level private-mark">${achievementLevel(mark)}</p>` : ""}
     </section>`);
   track.appendChild(gaugePage);
@@ -265,6 +266,8 @@ function buildEvals(evals, kind, course) {
       el(`<div class="card empty-inline" role="status"><b>No evaluations yet</b>${
         kind === "midterm"
           ? "Showing the midterm mark — individual assessments aren't posted yet."
+          : course?.saved
+            ? "TeachAssist is hiding this course's mark right now, so this is the last one it showed."
           : kind === "current"
             ? "TeachAssist shows a mark for this course but no individual assessments yet."
             : 'Nothing has been posted for this course yet, or it shows "please see teacher" on TeachAssist.'

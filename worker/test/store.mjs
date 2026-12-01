@@ -16,6 +16,21 @@ import { mergeMarks, hasMark, savedCourses, cleanDreams, cleanGoals, storeKeyKin
   const [clean] = mergeMarks([{ code: 'CHC2DF', currentMark: 84.8, evaluations: [] }], saved).courses;
   assert.deepEqual(clean.evaluations, []);
 }
+// Midterms: a teacher hides the current mark and only the midterm is left.
+{
+  const test1 = { name: 'Test 1', percent: 91 };
+  const saved = [{ code: 'SNC2D1-8', currentMark: 91, midterm: null, evaluations: [test1] }];
+  const hidden = { code: 'SNC2D1-8', currentMark: null, midterm: 94, evaluations: [] };
+  const kept = mergeMarks([hidden], saved);
+  const want = { ...hidden, currentMark: 91, saved: true, evaluations: [test1], evaluationsSaved: true };
+  assert.deepEqual(kept.courses, [want], 'the last current mark and assessments survive a midterm');
+  assert.deepEqual(mergeMarks([hidden], kept.courses).courses, [want], 'and survive every later refresh');
+  const back = { code: 'SNC2D1-8', currentMark: 92, midterm: 94, evaluations: [test1, { name: 'Test 2', percent: 93 }] };
+  assert.deepEqual(mergeMarks([back], kept.courses).courses, [back], 'live marks take over again when the teacher shows them');
+  assert.deepEqual(mergeMarks([hidden], []).courses, [hidden], 'a first sign-in with only a midterm shows it');
+  const [estimate] = mergeMarks([hidden], [{ code: 'SNC2D1-8', currentMark: null, midterm: null, evaluations: [test1] }]).courses;
+  assert.deepEqual([estimate.currentMark, estimate.midterm, estimate.evaluations], [null, 94, [test1]], 'assessments alone survive too');
+}
 // Which key cloud saving uses is reported by type only, never by value.
 // Fake legacy JWT keys, built here so no key-shaped string sits in the repo.
 const fakeJwt = (role) => ['header', btoa(JSON.stringify({ role })).replace(/=+$/, ''), 'sig'].join('.');
