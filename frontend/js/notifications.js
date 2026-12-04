@@ -8,9 +8,8 @@ import { dueReminders, markNotified, calendarSettings } from './calendar-store.j
 // minChange: only alert for marks that move at least this many points.
 // belowGoal: alert when a course drops under its Dreams goal (or the overall target).
 // quiet: no device notifications between quietFrom and quietTo (in-app notices still show).
-// reminderMinutes: how early a Guidance appointment reminder comes.
-export const notificationDefaults = { marks: false, private: true, unavailable: false, reminders: false, unchanged: false,
-  minChange: 0, belowGoal: false, quiet: false, quietFrom: '22:00', quietTo: '07:00', reminderMinutes: 15 };
+export const notificationDefaults = { marks: false, private: true, unavailable: false, unchanged: false,
+  minChange: 0, belowGoal: false, quiet: false, quietFrom: '22:00', quietTo: '07:00' };
 export function notificationPreferences() { return { ...notificationDefaults, ...readStudentData('notifications', {}) }; }
 export function saveNotificationPreferences(patch) { writeStudentData('notifications', { ...notificationPreferences(), ...patch }); }
 /** True when `c` is a real move of at least `min` points (a brand-new mark always counts). */
@@ -59,22 +58,6 @@ export async function notify(title, body) {
     else new Notification(title, { body, tag: 'teachassist' });
   } catch { /* The in-page notice remains available on unsupported browsers. */ }
 }
-export function checkReminders(now = Date.now()) {
-  const prefs = notificationPreferences();
-  if (!prefs.reminders) return;
-  const lead = [5, 15, 30, 60].includes(prefs.reminderMinutes) ? prefs.reminderMinutes : 15;
-  const rows = readStudentData('appointments', []);
-  let changed = false;
-  for (const row of rows) {
-    const time = Date.parse(row.time);
-    if (!row.notified && time > now && time - now <= lead * 60000) {
-      row.notified = true;
-      changed = true;
-      void notify('Guidance appointment', `Your saved appointment starts at ${new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
-    }
-  }
-  if (changed) writeStudentData('appointments', rows);
-}
 /** Calendar: 1 week / 3 days / 1 day before a test or due date (calendar-store.js). */
 export function checkCalendarReminders(now = new Date()) {
   const settings = calendarSettings();
@@ -101,7 +84,6 @@ export function startNotificationChecks() {
   let checking = false, lastCheck = Date.now();
   setInterval(async () => {
     if (document.hidden || !isLoggedIn()) return;
-    checkReminders();
     checkCalendarReminders();
     const prefs = notificationPreferences();
     if (isDemo() || checking || !(prefs.marks || prefs.unavailable || prefs.belowGoal) || Date.now() - lastCheck < 5 * 60000) return;
@@ -111,6 +93,5 @@ export function startNotificationChecks() {
     catch { /* A failed check is not a mark change or an unchanged result. */ }
     finally { checking = false; }
   }, 30000);
-  checkReminders();
   checkCalendarReminders();
 }

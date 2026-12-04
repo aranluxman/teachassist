@@ -570,9 +570,8 @@ html[data-mode] .tile b {
 html[data-mode] .tile > span:last-child > span {
   font-size: calc(15px * var(--ts, 1));
 }
-/* My school, counsellor: bigger card headings. */
-html[data-mode] .tool-heading h2,
-html[data-mode] .my-school h2 {
+/* Card headings: bigger. */
+html[data-mode] .tool-heading h2 {
   font-size: calc(26px * var(--ts, 1));
   font-weight: 800;
   letter-spacing: -0.02em;

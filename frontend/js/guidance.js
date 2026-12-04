@@ -1,22 +1,21 @@
 // ============================================================================
 // Guidance tab
 // ----------------------------------------------------------------------------
-// My school (from YRDSB school profiles) · school map & boundaries · OSSD
-// tracker (hidden) · my counsellor · appointment reminders ·
-// verified resource links with icons that say where each one goes.
+// My school (from YRDSB school profiles, folded up) · school map &
+// boundaries · OSSD tracker (hidden) · verified resource links with icons
+// that say where each one goes.
 // ============================================================================
 
-import { appointmentCard, teacherSearch, examCalculator, profilePhoto, profileSchool } from "./profile.js";
+import { teacherSearch, examCalculator, profilePhoto, profileSchool } from "./profile.js";
 import { preferences } from "./personalization.js";
 import { openSchedule } from "./schedule.js";
-import { el, escapeHtml, openSheet, closeSheet, courseLabel } from "./courses.js";
+import { el, escapeHtml, courseLabel } from "./courses.js";
 import { iconTile, GLYPHS } from "./ui-kit.js";
 import { getCourses, isDemo, displayMark } from "./ta-client.js";
 import { computeGpa, gpaFor, GPA_SCALE, GPA_MAX } from "./gpa.js";
 import { listNotes, readNotes } from "./notes-store.js";
 import { listEvents, isoDay, daysUntil, whenText } from "./calendar-store.js";
 import { marksHidden } from "./motion.js";
-import { readStudentData, writeStudentData } from "./student-store.js";
 import { mySchool, schoolCard, icon } from "./schools.js";
 import { ossdProgress, saveOssd, ossdState, TOTAL_CREDITS } from "./ossd.js";
 
@@ -205,6 +204,27 @@ function planningTools() {
   ]);
 }
 
+/** "Bill Hogarth S.S." → "Bill Hogarth Secondary School", for the folded row. */
+const SCHOOL_ENDINGS = { "S.S.": "Secondary School", SS: "Secondary School", "D.S.S.": "District Secondary School",
+  "H.S.": "High School", "D.H.S.": "District High School", "C.I.": "Collegiate Institute",
+  "P.S.": "Public School", "E.S.": "Elementary School" };
+export function fullSchoolName(name = "") {
+  const m = String(name).match(/^(.*\S)\s+(\S+)$/);
+  return m && SCHOOL_ENDINGS[m[2]] ? `${m[1]} ${SCHOOL_ENDINGS[m[2]]}` : String(name);
+}
+
+/** My school as one folded row, like Resources; the full card and Change inside. */
+function mySchoolRow(school) {
+  const box = el(`<details class="card disclosure my-school"><summary>${iconTile("pin", "accent")}<span>${escapeHtml(fullSchoolName(school.name))}<small>Bell times, principal, call, directions</small></span></summary><div class="disclosure-body"></div></details>`);
+  const body = box.querySelector(".disclosure-body");
+  body.append(schoolCard(school));
+  body.append(el(`<p class="small muted">Guidance office: call the main line and ask for Guidance, or book through your school website.</p>`));
+  const change = el(`<button type="button" class="btn ghost">Change school</button>`);
+  change.onclick = () => window.AppNav.toGuidance("map");
+  body.append(change);
+  return box;
+}
+
 /** Render the Guidance screen. */
 export async function renderGuidance(container) {
   container.innerHTML = "";
@@ -216,21 +236,10 @@ export async function renderGuidance(container) {
   hub.append(hubHeader(), profileCard(school), schoolTools(school), planningTools(), gpaCard(), notesButton(), calendarButton(), assistantButton());
   container.append(hub);
 
-  // School details, once one is chosen (the School group asks for it first).
-  const schoolSection = el(`<section class="card my-school"><div class="tool-heading"><h2>My school</h2><button class="btn ghost" data-change>${school ? "Change" : "Choose"}</button></div></section>`);
-  schoolSection.querySelector("[data-change]").onclick = () => window.AppNav.toGuidance("map");
-  if (school) {
-    schoolSection.append(schoolCard(school));
-    schoolSection.append(el(`<p class="small muted">Guidance office: call the main line and ask for Guidance, or book through your school website.</p>`));
-  }
-  if (school) container.append(schoolSection);
+  // My school, folded to one row: tap the name for the details.
+  if (school) container.append(mySchoolRow(school));
 
   // The diploma/credits tracker (ossdCard) is hidden for now.
-
-  // Support: the people to talk to, and reminders for when you've booked them.
-  container.append(el(`<h2 class="gh-title gh-title-sub">Support</h2>`));
-  container.append(counsellorCard());
-  container.append(appointmentCard());
 
   // Resources: grouped and all folded up, so the page stays short.
   container.append(el(`<h2 class="gh-title gh-title-sub">Resources</h2>`));
@@ -292,30 +301,6 @@ function fillGpa(card, courses) {
     <p class="muted small">Each course mark is rounded to a whole percent, turned into points on the scale below, and averaged. Every course counts the same. Universities convert marks their own way, so treat this as an estimate.</p>
     <ul class="gh-gpa-list gh-gpa-scale">${scale}</ul>
   </details>`));
-}
-
-function counsellorCard() {
-  const c = readStudentData("counsellor", { name: "", email: "", notes: "" });
-  const card = el(`<section class="card counsellor">
-    <div class="tool-heading"><h2>My counsellor</h2><button class="btn ghost" data-edit>${c.name ? "Edit" : "Add"}</button></div>
-    ${c.name ? `<div class="person-row"><span class="avatar">${escapeHtml(c.name.trim().charAt(0).toUpperCase())}</span><div><b>${escapeHtml(c.name)}</b>${c.email ? `<p class="small muted">${escapeHtml(c.email)}</p>` : ""}</div>${c.email ? `<a class="btn secondary" href="mailto:${encodeURIComponent(c.email)}">Email</a>` : ""}</div>${c.notes ? `<p class="note">${escapeHtml(c.notes)}</p>` : ""}`
-      : `<p class="muted">Save your guidance counsellor's name and email so they're one tap away. Most schools assign counsellors by last name.</p>`}
-  </section>`);
-  card.querySelector("[data-edit]").onclick = () => {
-    const form = el(`<form>
-      <div class="field"><label for="c-name">Name</label><input id="c-name" name="name" maxlength="80" value="${escapeHtml(c.name)}" required></div>
-      <div class="field"><label for="c-email">Email</label><input id="c-email" name="email" type="email" maxlength="120" value="${escapeHtml(c.email)}" placeholder="firstname.lastname@yrdsb.ca"></div>
-      <div class="field"><label for="c-notes">Notes</label><textarea id="c-notes" name="notes" rows="3" maxlength="400" placeholder="Ask about summer school for French">${escapeHtml(c.notes)}</textarea></div>
-      <button class="btn">Save</button></form>`);
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      writeStudentData("counsellor", { name: form.elements.name.value.trim(), email: form.elements.email.value.trim(), notes: form.elements.notes.value.trim() });
-      closeSheet();
-      card.replaceWith(counsellorCard());
-    };
-    openSheet("My counsellor", form);
-  };
-  return card;
 }
 
 const STATUS = { done: "Done", "on-track": "On track", partial: "In progress", todo: "To do" };

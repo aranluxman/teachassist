@@ -3,8 +3,6 @@ import { preferences, savePreferences } from './personalization.js';
 import { readStudentData, writeStudentData } from './student-store.js';
 import { studentNumber, isDemo } from './ta-client.js';
 import { requiredGrade, projectedGrade } from './grade-math.js';
-import { checkReminders } from './notifications.js';
-import { minimizable } from './ui-kit.js';
 
 const icon = paths => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 const personIcon = icon('<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>');
@@ -137,46 +135,4 @@ export function examCalculator() {
     } catch (err) { form.querySelector('[role=status]').textContent = err.message; }
   };
   openSheet('Exam calculator', form);
-}
-/** "20261109T153000Z" for an ISO time. */
-const icsStamp = (iso) => new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-/** One calendar event (30 min, alert 15 min before) as an .ics file: works in
- *  Apple Calendar, Google Calendar and Outlook, even when this app is closed. */
-export function appointmentIcs(row, now = new Date()) {
-  const clean = (t) => String(t).replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\r?\n/g, ' ');
-  const end = new Date(Date.parse(row.time) + 30 * 60000).toISOString();
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//TeachAssist Dashboard//EN', 'BEGIN:VEVENT',
-    `UID:${row.id}@ta.intelligentautomations.ca`, `DTSTAMP:${icsStamp(now.toISOString())}`,
-    `DTSTART:${icsStamp(row.time)}`, `DTEND:${icsStamp(end)}`, `SUMMARY:${clean(`Guidance: ${row.title}`)}`,
-    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${clean(row.title)}`, 'TRIGGER:-PT15M', 'END:VALARM',
-    'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
-}
-function downloadIcs(row) {
-  const url = URL.createObjectURL(new Blob([appointmentIcs(row)], { type: 'text/calendar' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: 'guidance-appointment.ics' });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export function appointmentCard() {
-  const card = el('<section class="card appointments"><div class="tool-heading"><h2>Guidance reminders</h2></div><div class="appointment-body"><p class="muted">Add an appointment you have already booked with your school. This does not book an appointment.</p><div class="appointment-list"></div><form><div class="field"><label for="appointment-title">Appointment label</label><input id="appointment-title" name="title" maxlength="80" placeholder="Course planning" required></div><div class="field"><label for="appointment-time">Date and time</label><input id="appointment-time" name="time" type="datetime-local" required></div><p role="status"></p><button class="btn secondary">Save reminder</button></form><p class="small muted">Turn on guidance reminders in Settings → Notifications. A reminder appears 15 minutes before, but only while TeachAssist is open — a closed tab can’t remind you. Tap <b>Add to calendar</b> on a saved appointment for a reminder that works even when the app is closed.</p></div></section>');
-  minimizable(card.querySelector('.tool-heading'), [card.querySelector('.appointment-body')], 'reminders', 'guidance reminders');
-  const render = () => {
-    const rows = readStudentData('appointments', []);
-    const list = card.querySelector('.appointment-list'); list.innerHTML = '';
-    rows.sort((a,b) => Date.parse(a.time)-Date.parse(b.time)).forEach(row => {
-      const item = el(`<div class="tool-heading"><div><b>${esc(row.title)}</b><p class="small muted">${esc(new Date(row.time).toLocaleString())}</p></div><button class="btn ghost" data-ics aria-label="Add ${esc(row.title)} to your calendar">Add to calendar</button><button class="btn ghost" aria-label="Remove appointment ${esc(row.title)}">Remove</button></div>`);
-      item.querySelector('[data-ics]').onclick = () => downloadIcs(row);
-      item.querySelector('button:not([data-ics])').onclick = () => { writeStudentData('appointments', rows.filter(r => r.id !== row.id)); render(); }; list.append(item);
-    });
-  };
-  const form = card.querySelector('form');
-  form.onsubmit = e => {
-    e.preventDefault();
-    const time = new Date(form.elements.time.value), title = form.elements.title.value.trim();
-    if (!title || !Number.isFinite(time.getTime()) || time.getTime() <= Date.now()) { form.querySelector('[role=status]').textContent = 'Choose a future date and time.'; return; }
-    try { writeStudentData('appointments', [...readStudentData('appointments', []), { id: crypto.randomUUID(), title, time: time.toISOString(), notified: false }]); form.reset(); form.querySelector('[role=status]').textContent = 'Saved on this device.'; render(); checkReminders(); }
-    catch { form.querySelector('[role=status]').textContent = 'Could not save this reminder.'; }
-  };
-  render(); return card;
 }

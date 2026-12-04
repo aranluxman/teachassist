@@ -2,7 +2,7 @@
    Guidance hub + Settings panel — Liquid Glass (loaded last)
    --------------------------------------------------------------------------
    Guidance: header · profile card · Quick Tools (8), then the original
-   cards (My school, counsellor, reminders, folded Resources) made compact.
+   cards (folded My school and Resources) made compact.
    Settings: the App Settings panel + Help & Legal card at the top
    (js/settings-panel.js, wrapped in .gh-scope for the glass tokens).
 
@@ -725,7 +725,7 @@ html[data-mode] #screen-guidance > .card > p {
 html[data-mode] #screen-guidance > .card .btn {
   min-height: 42px;
 }
-/* Resources: three folded rows; slimmer links once opened. */
+/* My school + Resources: folded rows; slimmer links once opened. */
 html[data-mode] #screen-guidance > .disclosure {
   padding: 0;
   margin-bottom: 8px;
@@ -784,9 +784,6 @@ html[data-mode] #screen-guidance > .disclosure > summary small {
   html[data-mode] #screen-guidance > .card > p {
     font-size: 0.86rem;
   }
-}
-html[data-mode] #screen-guidance .appointment-body > p {
-  font-size: 0.86rem;
 }
 
 /* ── GPA (centre of the page) ──────────────────────────────────────────── */
@@ -865,4 +862,12 @@ html[data-mode] .gh-gpa-list li > :last-child {
 }
 html[data-mode] .gh-gpa-scale li {
   grid-template-columns: 2.5em minmax(0, 1fr) 3em;
+}
+
+/* My school, opened: the row above already names the school. */
+html[data-mode] #screen-guidance > .my-school .school-card-head h3 {
+  display: none;
+}
+html[data-mode] #screen-guidance > .my-school .disclosure-body > .btn {
+  margin-top: 8px;
 }
