@@ -7,7 +7,7 @@ globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k,
 
 const { courseName, courseMeta, parseCourseCode } = await import("../frontend/js/course-names.js");
 const { parseRoute, routeHash } = await import("../frontend/js/router.js");
-const { RESOURCES } = await import("../frontend/js/guidance.js");
+const { RESOURCES, fullSchoolName } = await import("../frontend/js/guidance.js");
 const { ossdProgress, saveOssd } = await import("../frontend/js/ossd.js");
 const { achievementLevel, letterGrade, courseTitle } = await import("../frontend/js/courses.js");
 const { DEMO_COURSES } = await import("../frontend/js/demo-data.js");
@@ -100,4 +100,14 @@ test("diploma tracker fills compulsory slots from passing courses", () => {
   assert.equal(q.slots.find((s) => s.id === "history").status, "done");
   // A failing course doesn't count.
   assert.equal(ossdProgress([{ code: "MTH1W-01", currentMark: 42 }]).credits, 4);
+});
+
+test("My school folds to one row with the full school name; no counsellor or appointment cards", () => {
+  assert.equal(fullSchoolName("Bill Hogarth S.S."), "Bill Hogarth Secondary School");
+  assert.equal(fullSchoolName("Markville S.S."), "Markville Secondary School");
+  assert.equal(fullSchoolName("Unionville H.S."), "Unionville High School");
+  assert.equal(fullSchoolName("Some Odd Name"), "Some Odd Name");
+  const src = readFileSync(new URL("../frontend/js/guidance.js", import.meta.url), "utf8");
+  assert.match(src, /<details class="card disclosure my-school">/);
+  assert.doesNotMatch(src, /counsellorCard|appointmentCard|My counsellor/);
 });

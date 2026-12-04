@@ -548,9 +548,6 @@ h2 {
 .action-tile:active {
   transform: scale(0.95);
 }
-.my-school .empty-cta + .btn {
-  margin-top: 4px;
-}
 
 /* Resource links with destination icons */
 .link-list {

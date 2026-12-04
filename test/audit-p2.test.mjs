@@ -9,16 +9,6 @@ test("rooms never read 'Room Rm 214'", () => {
   assert.deepEqual(["Rm 214", "room 214", "214", "Rm. B12", "", null].map(roomLabel), ["Room 214", "Room 214", "Room 214", "Room B12", "", ""]);
 });
 
-test("a saved appointment exports as a calendar file with a 15-minute alert", async () => {
-  globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null };
-  const { appointmentIcs } = await import("../frontend/js/profile.js");
-  const ics = appointmentIcs({ id: "a1", title: "Course planning, grade 10", time: "2026-11-12T15:30:00.000Z" }, new Date("2026-11-09T00:00:00Z"));
-  assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
-  assert.match(ics, /DTSTART:20261112T153000Z\r\nDTEND:20261112T160000Z/);
-  assert.match(ics, /SUMMARY:Guidance: Course planning\\, grade 10/);
-  assert.match(ics, /TRIGGER:-PT15M/);
-});
-
 test("view carousels are tab lists, not toggle buttons; hidden views are inert", () => {
   const kit = read("frontend/js/ui-kit.js");
   const pager = kit.slice(kit.indexOf("export function pager"), kit.indexOf("/**\n * Add a minimize button"));
@@ -41,7 +31,8 @@ test("the evaluation sheet is named by its title and has no blank heading", () =
 test("weights are explained; Guidance is grouped by purpose", () => {
   assert.match(read("frontend/js/course-detail.js"), /They aren't percentages of your final mark/);
   const g = read("frontend/js/guidance.js");
-  for (const group of ['"School"', '"Planning"', ">Support<"]) assert.ok(g.includes(group), group);
+  for (const group of ['"School"', '"Planning"', ">Resources<"]) assert.ok(g.includes(group), group);
+  assert.ok(!g.includes(">Support<"), "no empty Support heading");
   assert.match(g, /Choose your school/);
   assert.match(g, /not an admissions GPA/);
 });

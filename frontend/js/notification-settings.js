@@ -3,23 +3,21 @@ import { notificationPreferences, saveNotificationPreferences } from './notifica
 import { GLYPHS } from './ui-kit.js';
 
 const ROWS = [
-  ['reminders', 'Guidance appointment reminders', 'Remind me before appointments I save in Guidance.'],
   ['marks', 'Mark change alerts', 'Notify me when a refresh finds a changed or newly available mark.'],
   ['belowGoal', 'Below my goal alerts', 'Notify me when a course drops under the goal I set in Dreams.'],
   ['private', 'Hide marks in notifications', 'Keep course names and grade values out of notifications.'],
   ['unavailable', 'Alert when marks become unavailable', 'Notify me if a previously visible mark is no longer returned. This does not confirm a teacher hid it.'],
 ];
-const LABELS = { reminders: 'Reminders', marks: 'Mark changes', belowGoal: 'Below goal', unavailable: 'Unavailable marks', unchanged: 'No-change', quiet: 'Quiet hours' };
+const LABELS = { marks: 'Mark changes', belowGoal: 'Below goal', unavailable: 'Unavailable marks', unchanged: 'No-change', quiet: 'Quiet hours' };
 // [value, label] choices for the drop-downs.
 const MIN_CHANGE = [[0, 'Any change'], [1, '1+ points'], [2, '2+ points'], [5, '5+ points']];
-const REMINDER_LEAD = [[5, '5 min before'], [15, '15 min before'], [30, '30 min before'], [60, '1 hour before']];
 
 const permissionState = () =>
   'Notification' in window && window.isSecureContext ? Notification.permission : 'unsupported';
 
 /** True once the student has turned notifications on: device permission, or any alert. */
 function isOn(prefs) {
-  return permissionState() === 'granted' || ['reminders', 'marks', 'belowGoal', 'unavailable', 'unchanged'].some((k) => prefs[k]);
+  return permissionState() === 'granted' || ['marks', 'belowGoal', 'unavailable', 'unchanged'].some((k) => prefs[k]);
 }
 
 /**
@@ -50,7 +48,7 @@ function compactButton(rerender) {
 }
 
 function fullCard(rerender) {
-  const card = el(`<section class="card settings-group"><h2>Notifications</h2><p class="muted">Get reminders and mark-change alerts. Checks run every five minutes while this page is visible.</p><p class="small muted" data-permission></p><button class="btn" data-enable>Turn on notifications</button><p class="small muted">In-page alerts work without device permission. Some phones require installing this site on the home screen first.</p><p role="status"></p></section>`);
+  const card = el(`<section class="card settings-group"><h2>Notifications</h2><p class="muted">Get mark-change alerts. Checks run every five minutes while this page is visible.</p><p class="small muted" data-permission></p><button class="btn" data-enable>Turn on notifications</button><p class="small muted">In-page alerts work without device permission. Some phones require installing this site on the home screen first.</p><p role="status"></p></section>`);
   const permission = card.querySelector('[data-permission]');
   const button = card.querySelector('[data-enable]');
   const state = permissionState();
@@ -61,7 +59,7 @@ function fullCard(rerender) {
   }[state] || '';
   button.onclick = async () => {
     // Turning on means the useful defaults, whatever the device says.
-    saveNotificationPreferences({ reminders: true, marks: true });
+    saveNotificationPreferences({ marks: true });
     try { if (state === 'default') await Notification.requestPermission(); }
     catch { /* in-page alerts remain available */ }
     rerender();
@@ -73,7 +71,6 @@ function toggles() {
   const prefs = notificationPreferences();
   const body = el(`<div class="notify-sheet preference-list">${ROWS.map(([id, t, d]) => row(id, t, d, prefs[id])).join('')}
     ${choice('minChange', 'Only big changes', 'Skip mark alerts for tiny moves.', MIN_CHANGE, prefs.minChange)}
-    ${choice('reminderMinutes', 'Reminder timing', 'When appointment reminders arrive.', REMINDER_LEAD, prefs.reminderMinutes)}
     ${row('quiet', 'Quiet hours', 'No phone notifications at night. You still see them in the app.', prefs.quiet)}
     <div class="quiet-times" data-quiet-times>
       <label>From <input type="time" data-notification-time="quietFrom" value="${prefs.quietFrom}"></label>
@@ -83,13 +80,11 @@ function toggles() {
   const saved = () => (body.querySelector('[role=status]').textContent = 'Saved on this device.');
   const dependent = body.querySelector('[data-notification=unchanged]');
   const minChange = body.querySelector('[data-notification-choice=minChange]');
-  const lead = body.querySelector('[data-notification-choice=reminderMinutes]');
   const times = body.querySelectorAll('[data-notification-time]');
   const sync = () => {
     const p = notificationPreferences();
     dependent.disabled = !p.marks;
     minChange.disabled = !p.marks;
-    lead.disabled = !p.reminders;
     times.forEach((t) => (t.disabled = !p.quiet));
     body.querySelector('[data-quiet-times]').classList.toggle('is-off', !p.quiet);
   };
