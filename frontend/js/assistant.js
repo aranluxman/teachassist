@@ -25,14 +25,31 @@ const SUGGESTIONS = [
   "Make me a study plan for a math test in 5 days",
   "What courses do I need for engineering?",
 ];
+// Photos a student can attach to a question (e.g. a worksheet or a maths
+// problem). Each is shrunk in the browser before it is sent to the assistant.
+const MAX_IMAGES = 3;
+const IMAGE_MAX_DIM = 1280;
+const IMAGE_QUALITY = 0.72;
+
 const SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12 20 4l-6 16-3-7z"/></svg>';
 const SPARK = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5c.5 4.6 2.9 7 9.5 9.5-6.6 2.5-9 4.9-9.5 9.5-.5-4.6-2.9-7-9.5-9.5 6.6-2.5 9-4.9 9.5-9.5z"/></svg>';
+const CLIP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7v9a4 4 0 0 0 8 0V6a2.5 2.5 0 0 0-5 0v9.5a1 1 0 0 0 2 0V7"/></svg>';
+const CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 
 const readState = () => {
   const s = readStudentData(KEY, null);
   return { messages: Array.isArray(s?.messages) ? s.messages : [], shareMarks: s?.shareMarks === true };
 };
-const saveState = (s) => { try { writeStudentData(KEY, { ...s, messages: s.messages.slice(-MAX_KEEP) }); } catch { /* device full */ } };
+// Photo data is never written to the device: it can be large and private. A
+// saved message only remembers how many photos it had so the thread still reads
+// correctly after a reload; the picture itself stays in memory for this visit.
+const forStorage = (m) => {
+  const o = { role: m.role, text: m.text };
+  const count = m.images?.length || m.imageCount || 0;
+  if (count) o.imageCount = count;
+  return o;
+};
+const saveState = (s) => { try { writeStudentData(KEY, { ...s, messages: s.messages.slice(-MAX_KEEP).map(forStorage) }); } catch { /* device full */ } };
 
 /**
  * Light formatting for replies: **bold**, `code`, "- " / "* " / "1. " lists
@@ -110,6 +127,48 @@ async function ask(messages, marks) {
   throw new Error("Sign in again to use the assistant.");
 }
 
+/**
+ * Shrink a photo in the browser to a modest JPEG before it's sent: smaller
+ * uploads, and metadata like location is dropped. Resolves { mime, data, url }
+ * where `data` is raw base64 and `url` is a data: URL for the on-screen thumb.
+ */
+async function compressImage(file) {
+  let width, height, source;
+  try {
+    source = await createImageBitmap(file, { imageOrientation: "from-image" });
+    width = source.width; height = source.height;
+  } catch {
+    // Older browsers: decode via an <img> and a FileReader data URL instead.
+    const dataUrl = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result);
+      r.onerror = () => rej(new Error("read failed"));
+      r.readAsDataURL(file);
+    });
+    source = await new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = () => rej(new Error("decode failed"));
+      img.src = dataUrl;
+    });
+    width = source.naturalWidth; height = source.naturalHeight;
+  }
+  if (!width || !height) throw new Error("empty image");
+  const scale = Math.min(1, IMAGE_MAX_DIM / Math.max(width, height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  source.close?.();
+  let url = canvas.toDataURL("image/jpeg", IMAGE_QUALITY);
+  // Very large photos can still be heavy at this quality; drop it once more.
+  if (url.length > 1_400_000) url = canvas.toDataURL("image/jpeg", 0.55);
+  const data = url.split(",")[1] || "";
+  if (!data) throw new Error("encode failed");
+  return { mime: "image/jpeg", data, url };
+}
+
 export async function renderAssistant(container) {
   container.innerHTML = "";
   const nav = el(`<div class="detail-nav"><button class="back-btn">Guidance</button><div class="detail-titlewrap"><div class="detail-title">Ask AI</div><div class="detail-subtitle">Your study assistant</div></div><div></div></div>`);
@@ -119,15 +178,23 @@ export async function renderAssistant(container) {
   const state = readState();
   const app = el(`<section class="card ai-app" aria-label="AI assistant">
     <div class="ai-top">
-      <label class="ai-share"><input type="checkbox" data-share><span>Share my marks with Gemini<small>Course marks and recent test scores (no teacher comments, name or student number). Off by default.</small></span></label>
+      <label class="ai-share preference-row" for="ai-share-input">
+        <span><b>Share my marks with Gemini</b><small>Course marks and recent test scores — no teacher comments, name or student number. Off by default.</small></span>
+        <input id="ai-share-input" type="checkbox" role="switch" data-share>
+      </label>
       <button type="button" class="ai-new" data-new>New chat</button>
     </div>
     <div class="ai-log" role="log" aria-live="polite"></div>
     <p class="ai-status small muted" role="status"></p>
     <form class="ai-form">
-      <label class="sr-only" for="ai-input">Ask a question</label>
-      <textarea id="ai-input" rows="1" maxlength="2000" placeholder="Ask about any subject, essay, study plan…" enterkeyhint="send"></textarea>
-      <button type="submit" class="ai-send" aria-label="Send">${SEND}</button>
+      <div class="ai-previews" data-previews hidden></div>
+      <div class="ai-inputrow">
+        <button type="button" class="ai-attach" data-attach aria-label="Attach a photo">${CLIP}</button>
+        <label class="sr-only" for="ai-input">Ask a question</label>
+        <textarea id="ai-input" rows="1" maxlength="2000" placeholder="Ask anything, or attach a photo…" enterkeyhint="send"></textarea>
+        <button type="submit" class="ai-send" aria-label="Send">${SEND}</button>
+      </div>
+      <input type="file" class="sr-only" data-file accept="image/*" multiple tabindex="-1" aria-hidden="true">
     </form>
     <p class="ai-foot">AI can make mistakes, so double-check important facts with your teacher. Don't share passwords or personal info. Answers come from Google Gemini.</p>
   </section>`);
@@ -137,13 +204,36 @@ export async function renderAssistant(container) {
   const input = app.querySelector("textarea");
   const status = app.querySelector(".ai-status");
   const sendBtn = app.querySelector(".ai-send");
+  const attachBtn = app.querySelector("[data-attach]");
+  const fileInput = app.querySelector("[data-file]");
+  const previews = app.querySelector("[data-previews]");
   const share = app.querySelector("[data-share]");
   share.checked = state.shareMarks;
 
+  // Photos waiting to be sent with the next question (kept only in memory).
+  let pending = [];
+
   const bubble = (m) => {
     const b = el(`<div class="ai-msg ai-${m.role}"></div>`);
-    if (m.role === "assistant") b.innerHTML = `<span class="ai-avatar" aria-hidden="true">${SPARK}</span><div class="ai-text">${formatReply(m.text)}</div>`;
-    else b.append(Object.assign(document.createElement("div"), { className: "ai-text", textContent: m.text }));
+    if (m.role === "assistant") {
+      b.innerHTML = `<span class="ai-avatar" aria-hidden="true">${SPARK}</span><div class="ai-text">${formatReply(m.text)}</div>`;
+      return b;
+    }
+    const stack = el(`<div class="ai-stack"></div>`);
+    if (m.images?.length) {
+      const shots = el(`<div class="ai-shots" data-n="${Math.min(m.images.length, 3)}"></div>`);
+      for (const im of m.images) {
+        const img = el(`<img class="ai-shot" alt="Photo you attached" loading="lazy">`);
+        img.src = im.url;
+        shots.append(img);
+      }
+      stack.append(shots);
+    } else if (m.imageCount) {
+      // The photo itself isn't kept on the device, so show a quiet marker.
+      stack.append(el(`<div class="ai-shots-note">📷 ${m.imageCount} photo${m.imageCount === 1 ? "" : "s"} attached</div>`));
+    }
+    if (m.text) stack.append(Object.assign(document.createElement("div"), { className: "ai-text", textContent: m.text }));
+    b.append(stack);
     return b;
   };
   const draw = () => {
@@ -162,21 +252,58 @@ export async function renderAssistant(container) {
   };
 
   if (isDemo()) {
-    input.disabled = sendBtn.disabled = true;
+    input.disabled = sendBtn.disabled = attachBtn.disabled = true;
     status.textContent = "Sign in with your TeachAssist account to use the assistant (it isn't available in demo mode).";
   }
 
   let busy = false;
+  const autosize = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
+  const updateComposer = () => {
+    sendBtn.disabled = busy || isDemo() || (!input.value.trim() && !pending.length);
+    attachBtn.disabled = busy || isDemo() || pending.length >= MAX_IMAGES;
+    previews.hidden = !pending.length;
+  };
+
+  const drawPreviews = () => {
+    previews.replaceChildren(...pending.map((p, i) => {
+      const cell = el(`<div class="ai-preview"></div>`);
+      const img = el(`<img alt="Photo to send" loading="lazy">`);
+      img.src = p.url;
+      const rm = el(`<button type="button" class="ai-preview-x" aria-label="Remove photo">${CLOSE}</button>`);
+      rm.onclick = () => { pending.splice(i, 1); drawPreviews(); };
+      cell.append(img, rm);
+      return cell;
+    }));
+    updateComposer();
+  };
+
+  const addFiles = async (fileList) => {
+    const imgs = [...fileList].filter((f) => f.type?.startsWith("image/"));
+    if (!imgs.length || isDemo()) return;
+    let full = false;
+    for (const f of imgs) {
+      if (pending.length >= MAX_IMAGES) { full = true; break; }
+      try { pending.push(await compressImage(f)); }
+      catch { status.textContent = "Couldn't read that photo. A JPEG or PNG works best."; }
+    }
+    if (full) status.textContent = `You can attach up to ${MAX_IMAGES} photos per message.`;
+    drawPreviews();
+    input.focus();
+  };
+
   const send = async (text) => {
     text = String(text || "").trim();
-    if (!text || busy || isDemo()) return;
+    const images = pending;
+    if ((!text && !images.length) || busy || isDemo()) return;
     busy = true;
-    sendBtn.disabled = true;
     status.textContent = "";
-    state.messages.push({ role: "user", text });
+    pending = [];
+    previews.replaceChildren();
+    state.messages.push({ role: "user", text, ...(images.length ? { images } : {}) });
     saveState(state);
     input.value = "";
     autosize();
+    updateComposer();
     draw();
     const typing = el(`<div class="ai-msg ai-assistant ai-typing"><span class="ai-avatar" aria-hidden="true">${SPARK}</span><div class="ai-text"><i></i><i></i><i></i><span class="sr-only">Thinking…</span></div></div>`);
     log.append(typing);
@@ -187,29 +314,44 @@ export async function renderAssistant(container) {
         const courses = await getCourses().catch(() => []);
         marks = courses.map((c) => ({ name: courseTitle(c), mark: displayMark(c), items: shareableItems(c) }));
       }
-      const { reply, remaining } = await ask(state.messages.slice(-12).map(({ role, text }) => ({ role, text })), marks);
+      // Send the last 12 turns; only the newest question carries its photos.
+      const recent = state.messages.slice(-12);
+      const outgoing = recent.map((m, i) => {
+        const o = { role: m.role, text: m.text };
+        if (i === recent.length - 1 && m.images?.length) o.images = m.images.map(({ mime, data }) => ({ mime, data }));
+        return o;
+      });
+      const { reply, remaining } = await ask(outgoing, marks);
       state.messages.push({ role: "assistant", text: reply });
       saveState(state);
       if (Number.isFinite(remaining) && remaining <= 5) status.textContent = `${remaining} question${remaining === 1 ? "" : "s"} left today.`;
     } catch (err) {
-      // Put the question back so it isn't lost.
+      // Put the question and its photos back so nothing is lost.
       state.messages.pop();
       saveState(state);
       input.value = text;
+      pending = images;
+      drawPreviews();
       autosize();
       status.textContent = err.message;
     } finally {
       typing.remove();
       busy = false;
-      sendBtn.disabled = false;
+      updateComposer();
       draw();
     }
   };
 
-  const autosize = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
-  input.addEventListener("input", autosize);
+  input.addEventListener("input", () => { autosize(); updateComposer(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
+  });
+  attachBtn.addEventListener("click", () => { if (!attachBtn.disabled) fileInput.click(); });
+  fileInput.addEventListener("change", () => { const f = fileInput.files; fileInput.value = ""; addFiles(f); });
+  // Let a student paste a screenshot straight into the box.
+  input.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) { e.preventDefault(); addFiles(files); }
   });
   app.querySelector(".ai-form").addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
   share.onchange = () => { state.shareMarks = share.checked; saveState(state); if (!state.messages.length) draw(); };
@@ -217,10 +359,15 @@ export async function renderAssistant(container) {
     state.messages = [];
     state.shareMarks = false; // a new chat starts private again
     share.checked = false;
+    pending = [];
     status.textContent = "";
+    previews.replaceChildren();
     saveState(state);
+    autosize();
+    updateComposer();
     draw();
     input.focus();
   };
+  updateComposer();
   draw();
 }
