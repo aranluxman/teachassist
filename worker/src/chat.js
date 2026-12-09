@@ -1,8 +1,9 @@
 // ============================================================================
 // AI assistant (Guidance → Ask AI), powered by Google Gemini.
 // ----------------------------------------------------------------------------
-// POST /api/chat  { messages: [{ role: "user" | "assistant", text }], marks? }
+// POST /api/chat  { messages: [{ role, text, images?: [{ mime, data }] }], marks? }
 //              →  { reply, remaining }
+//   images are base64 photos on the student's (user) turns only; see MAX_IMAGES.
 // - The key lives only here, as the Pages secret GEMINI_API_KEY. The browser
 //   never sees it. Model: GEMINI_MODEL, else gemini-3.5-flash-lite, falling
 //   back to gemini-3.8-flash if a model isn't available to this key.
@@ -24,6 +25,12 @@ import { readJson } from './store.js';
 export const DAILY_LIMIT = 30;
 const MAX_MESSAGES = 12;
 const MAX_TEXT = 2000;
+// Students can attach photos (e.g. a worksheet or a maths question). The app
+// shrinks each one before sending; these are the server-side safety ceilings.
+export const MAX_IMAGES = 3;
+const MAX_IMAGE_B64 = 1_600_000; // ~1.2 MB of image once decoded
+const IMAGE_MIME = /^image\/(png|jpeg|webp|heic|heif)$/;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 export const DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -32,6 +39,7 @@ export const SYSTEM_PROMPT = `You are the TeachAssist study assistant for Ontari
 Help with school: explaining concepts step by step, homework guidance, essay structure and grammar, French practice, study plans, test prep, course selection, OSSD requirements, university/college and career questions, and wellbeing tips.
 Rules:
 - Teach, don't just hand over answers. For homework, guide with hints and worked examples so the student learns; for essays, give feedback and outlines rather than writing the whole essay.
+- A student may attach a photo (a worksheet, a maths problem, their notes, a diagram). Read it and help with what it shows, still guiding rather than just giving the final answer. If an image is blurry or you can't make it out, say so and ask for a clearer photo.
 - Be warm, clear and concise. Use short paragraphs, bullet points, and simple analogies. Use plain text math (e.g. x^2, sqrt(x)).
 - Stay on school, learning, careers and student wellbeing. Politely decline anything else (or anything unsafe, hateful, sexual or illegal) and steer back to school.
 - If a student seems in crisis or unsafe, tell them to contact Kids Help Phone (call 1-800-668-6868 or text CONNECT to 686868), a trusted adult, or 911 in an emergency.
@@ -84,6 +92,28 @@ export function marksText(marks) {
   }).join('\n');
 }
 
+/**
+ * The photos attached to a student's message, kept only as a MIME type and raw
+ * base64 (a `data:` prefix is stripped). Non-images, oversized or malformed
+ * entries are dropped, and at most MAX_IMAGES are kept.
+ */
+export function cleanImages(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const im of list) {
+    if (out.length >= MAX_IMAGES) break;
+    let mime = typeof im?.mime === 'string' ? im.mime.trim().toLowerCase() : '';
+    let data = typeof im?.data === 'string' ? im.data : '';
+    const url = /^data:([^;,]+);base64,([\s\S]*)$/.exec(data.trim());
+    if (url) { mime = mime || url[1].trim().toLowerCase(); data = url[2]; }
+    if (mime === 'image/jpg') mime = 'image/jpeg';
+    data = data.replace(/\s+/g, '');
+    if (!IMAGE_MIME.test(mime) || !data || data.length > MAX_IMAGE_B64 || !BASE64.test(data)) continue;
+    out.push({ mime, data });
+  }
+  return out;
+}
+
 /** The messages and marks as the model gets them, or null when they aren't valid. */
 export function cleanChat(body) {
   const raw = Array.isArray(body?.messages) ? body.messages.slice(-MAX_MESSAGES) : null;
@@ -92,9 +122,12 @@ export function cleanChat(body) {
   for (const m of raw) {
     if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.text !== 'string') return null;
     const text = m.text.trim().slice(0, MAX_TEXT);
-    if (text) messages.push({ role: m.role, text });
+    // Only the student (user) turns may carry photos; model turns never do.
+    const images = m.role === 'user' ? cleanImages(m.images) : [];
+    if (text || images.length) messages.push({ role: m.role, text, ...(images.length ? { images } : {}) });
   }
-  if (!messages.length || messages.at(-1).role !== 'user') return null;
+  const last = messages.at(-1);
+  if (!last || last.role !== 'user' || (!last.text && !last.images?.length)) return null;
   const marks = Array.isArray(body.marks)
     ? body.marks.slice(0, 12).flatMap((c) => {
         const name = typeof c?.name === 'string' ? c.name.trim().slice(0, 60) : '';
@@ -113,7 +146,13 @@ export function geminiRequest({ messages, marks }) {
   const block = (category) => ({ category, threshold: 'BLOCK_MEDIUM_AND_ABOVE' });
   return {
     systemInstruction: { parts: [{ text: system }] },
-    contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.text }] })),
+    contents: messages.map((m) => {
+      const parts = [];
+      if (m.text) parts.push({ text: m.text });
+      for (const im of m.images || []) parts.push({ inlineData: { mimeType: im.mime, data: im.data } });
+      if (!parts.length) parts.push({ text: '' });
+      return { role: m.role === 'assistant' ? 'model' : 'user', parts };
+    }),
     generationConfig: { maxOutputTokens: 1500 },
     safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT'].map(block),
   };
@@ -181,8 +220,9 @@ async function chat(request, env) {
   if (!session?.subject) return json({ error: 'Your session expired. Refresh your courses, then try again.' }, 401);
 
   let body;
-  try { body = await readJson(request, 100000); }
-  catch (err) { return json({ error: err.status === 413 ? 'That message is too long.' : 'Invalid message.' }, err.status || 400); }
+  // Larger than a text-only chat because a message may carry a photo or two.
+  try { body = await readJson(request, 5_200_000); }
+  catch (err) { return json({ error: err.status === 413 ? 'That message (or photo) is too large.' : 'Invalid message.' }, err.status || 400); }
   const chat = cleanChat(body);
   if (!chat) return json({ error: 'Type a question first.' }, 400);
 

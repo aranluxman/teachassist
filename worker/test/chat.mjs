@@ -60,3 +60,32 @@ console.log("chat assessment tests passed");
 // Hidden reasoning from thinking models never reaches the student.
 assert.strictEqual(replyText({ candidates: [{ content: { parts: [{ thought: true, text: "secret plan" }, { text: "Answer" }] } }] }), "Answer");
 console.log("chat thought tests passed");
+
+// Photos: kept on the student's turn, cleaned, and sent to Gemini as inlineData.
+import { cleanImages, MAX_IMAGES } from "../src/chat.js";
+const px = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+// Accepts a bare base64 string or a full data: URL; normalises jpg → jpeg.
+assert.deepStrictEqual(cleanImages([{ mime: "image/png", data: px }]), [{ mime: "image/png", data: px }]);
+assert.deepStrictEqual(cleanImages([{ data: `data:image/jpg;base64,${px}` }]), [{ mime: "image/jpeg", data: px }]);
+// Drops non-images, oversized and malformed entries, and caps the count.
+assert.strictEqual(cleanImages([{ mime: "application/pdf", data: px }]).length, 0);
+assert.strictEqual(cleanImages([{ mime: "image/png", data: "not base64!!" }]).length, 0);
+assert.strictEqual(cleanImages([{ mime: "image/png", data: "A".repeat(1_600_001) }]).length, 0);
+assert.strictEqual(cleanImages(new Array(10).fill({ mime: "image/png", data: px })).length, MAX_IMAGES);
+assert.deepStrictEqual(cleanImages("nope"), []);
+
+// A photo-only message (no text) from the student is valid.
+const img = cleanChat({ messages: [{ role: "user", text: "", images: [{ mime: "image/png", data: px }] }] });
+assert.strictEqual(img.messages.length, 1);
+assert.deepStrictEqual(img.messages[0].images, [{ mime: "image/png", data: px }]);
+// Model turns never carry photos, even if the client sends them.
+const mixed = cleanChat({ messages: [{ role: "assistant", text: "hi", images: [{ mime: "image/png", data: px }] }, { role: "user", text: "What is this?", images: [{ mime: "image/png", data: px }] }] });
+assert.strictEqual(mixed.messages[0].images, undefined);
+assert.strictEqual(mixed.messages[1].images.length, 1);
+// Gemini shape: the photo rides along as an inlineData part beside the text.
+const gparts = geminiRequest(img).contents[0].parts;
+assert.deepStrictEqual(gparts, [{ inlineData: { mimeType: "image/png", data: px } }]);
+const gmix = geminiRequest(mixed).contents[1].parts;
+assert.deepStrictEqual(gmix[0], { text: "What is this?" });
+assert.deepStrictEqual(gmix[1], { inlineData: { mimeType: "image/png", data: px } });
+console.log("chat image tests passed");
