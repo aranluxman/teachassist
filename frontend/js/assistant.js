@@ -347,7 +347,13 @@ export async function renderAssistant(container) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
   });
   attachBtn.addEventListener("click", () => { if (!attachBtn.disabled) fileInput.click(); });
-  fileInput.addEventListener("change", () => { const f = fileInput.files; fileInput.value = ""; addFiles(f); });
+  fileInput.addEventListener("change", () => {
+    // Copy the files out first: clearing the input empties the live FileList,
+    // so reading it after resetting value would hand addFiles nothing.
+    const files = [...fileInput.files];
+    fileInput.value = "";
+    addFiles(files);
+  });
   // Let a student paste a screenshot straight into the box.
   input.addEventListener("paste", (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
