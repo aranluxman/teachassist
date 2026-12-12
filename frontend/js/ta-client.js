@@ -26,6 +26,7 @@ const LS = {
   demo: "ta_demo_mode",
   protected: "ta_device_signin",
   unlocked: "ta_device_signin_unlocked",
+  expired: "ta_device_signin_expired", // student whose saved login TeachAssist stopped accepting
 };
 
 let cacheAccount = null;
@@ -117,7 +118,17 @@ export function canEnableDeviceSignIn() {
 }
 
 export function canUnlockDeviceSignIn() {
-  return !isDemo() && !!activeDeviceSignIn()?.box;
+  return !isDemo() && !!activeDeviceSignIn()?.box && !needsPassword();
+}
+
+/** True when TeachAssist stopped accepting the saved login: only the password helps. */
+export function needsPassword() {
+  return !!studentNumber() && localStorage.getItem(LS.expired) === studentNumber();
+}
+
+/** Device sign-in is set up and this tab hasn't been unlocked yet. */
+export function deviceSignInLocked() {
+  return canUnlockDeviceSignIn() && !sealedCred();
 }
 
 function ensureCurrent(revision, identity, student) {
@@ -154,15 +165,41 @@ export function disableDeviceSignIn() {
   authRevision++;
 }
 
-export function lockDeviceSignIn() {
+/**
+ * Lock without leaving the page: forget this tab's unlocked copy of the login
+ * (the encrypted box stays on the device) and drop the marks held in memory.
+ * A new generation makes any request still in flight discard its answer.
+ */
+export function sealDeviceSignIn() {
   const record = activeDeviceSignIn();
-  if (!record) return;
+  if (!record) return false;
   localStorage.setItem(LS.protected, JSON.stringify({ ...record, generation: crypto.randomUUID() }));
   sessionStorage.removeItem(LS.unlocked);
   sessionStorage.removeItem(`ta-session:${workerUrl()}:${studentNumber()}`);
   authRevision++;
   cache = null;
+  return true;
+}
+
+/** TeachAssist rejected the saved login: lock it and ask for the password. */
+export function lockDeviceSignIn() {
+  if (!sealDeviceSignIn()) return;
+  localStorage.setItem(LS.expired, studentNumber());
   window.location.replace("index.html");
+}
+
+/**
+ * Open the encrypted box with Face ID / fingerprint, on this device only. No
+ * network: the app's normal refresh checks the login with TeachAssist next.
+ */
+export async function unlockDeviceSignInLocally() {
+  const record = activeDeviceSignIn();
+  if (!record?.box || isDemo() || needsPassword()) throw new Error("Sign in with your TeachAssist password first.");
+  const revision = ++authRevision;
+  const identity = protectionIdentity(record);
+  const cred = await unlockDeviceCredential(record);
+  ensureCurrent(revision, identity, record.student);
+  storeUnlockedCredential(record, cred);
 }
 
 // ---- demo mode ---------------------------------------------------------------
@@ -319,6 +356,7 @@ export async function login(num, pass) {
   }
   deviceStore().setItem(LS.num, username);
   localStorage.removeItem(LS.demo);
+  localStorage.removeItem(LS.expired);
   return acceptMarks(result);
 }
 
@@ -492,15 +530,18 @@ export function signOut() {
   sessionStorage.removeItem(`ta-session:${workerUrl()}:${studentNumber()}`);
   if (!keepSavedDeviceSignIn) {
     localStorage.removeItem(LS.protected);
+    localStorage.removeItem("ta_app_lock"); // the app lock's passkey (app-lock.js)
     localStorage.removeItem(LS.num);
     localStorage.removeItem(LS.pass);
     localStorage.removeItem(LS.cred);
   }
   sessionStorage.removeItem(LS.unlocked);
+  sessionStorage.removeItem("ta_app_lock_unlocked");
   sessionStorage.removeItem(LS.pass);
   sessionStorage.removeItem(LS.num);
   sessionStorage.removeItem(LS.cred);
   localStorage.removeItem(LS.demo);
+  localStorage.removeItem(LS.expired);
   localStorage.removeItem(LS.url);
   localStorage.removeItem("ta_api_key");
   // A shared computer: drop everything this tab kept (marks, settings, the flag).

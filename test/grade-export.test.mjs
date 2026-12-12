@@ -1,0 +1,58 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+const memoryStorage = () => {
+  const data = new Map();
+  return { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)), removeItem: k => data.delete(k), clear: () => data.clear() };
+};
+beforeEach(() => {
+  globalThis.localStorage = memoryStorage();
+  globalThis.sessionStorage = memoryStorage();
+});
+
+const { gradesCsv, csvCell, exportFileName } = await import('../frontend/js/grade-export.js');
+
+const courses = [
+  {
+    code: 'MTH1W1-01', name: 'Mathematics, Grade 9', teacher: 'Ms. Patel', currentMark: 92.456, midterm: 88,
+    evaluations: [{
+      name: 'Unit 1 Test', weight: 10, date: '2026-10-02', feedback: 'Great work, "show steps"',
+      strands: [
+        { category: 'Knowledge/Understanding', percent: 95, mark: 19, outOf: 20, weight: 4 },
+        { category: 'Thinking', percent: 80, mark: 8, outOf: 10, weight: 3 },
+      ],
+    }],
+  },
+  { code: 'FIF1D1-02', name: 'Core French, Grade 9', teacher: '=HYPERLINK("x")', currentMark: 0, midterm: 74 },
+];
+
+test('simple export: one row per course with the shown mark', () => {
+  const lines = gradesCsv(courses, 'simple').trim().split('\r\n');
+  assert.equal(lines[0], 'Course code,Course,Teacher,Current mark (%),Midterm (%)');
+  assert.equal(lines.length, 3);
+  assert.match(lines[1], /^MTH1W1,/);
+  assert.match(lines[1], /,Ms\. Patel,92\.5,88$/);
+  // A 0% is a placeholder, so the midterm is shown instead.
+  assert.match(lines[2], /,74,74$/);
+});
+
+test('detailed export: one row per strand, with score and weight', () => {
+  const lines = gradesCsv(courses, 'detailed').trim().split('\r\n');
+  assert.equal(lines[0], 'Course code,Course,Assessment,Strand,Mark (%),Score,Out of,Weight,Date,Feedback');
+  assert.equal(lines.length, 3, 'two strands, no rows for a course without assessments');
+  assert.match(lines[1], /,Unit 1 Test,Knowledge\/Understanding,95,19,20,4,2026-10-02,"Great work, ""show steps"""$/);
+  assert.match(lines[2], /,Thinking,80,8,10,3,/);
+});
+
+test('spreadsheet formulas in text are defused', () => {
+  assert.equal(csvCell('=SUM(A1)'), "'=SUM(A1)");
+  assert.equal(csvCell('@cmd'), "'@cmd");
+  assert.equal(csvCell(-5), '-5', 'real numbers are left alone');
+  assert.match(gradesCsv(courses, 'simple'), /"'=HYPERLINK\(""x""\)"/);
+});
+
+test('file names say which export and when', () => {
+  const day = new Date(2026, 11, 3);
+  assert.equal(exportFileName('simple', day), 'teachassist-grades-simple-2026-12-03.csv');
+  assert.equal(exportFileName('detailed', day), 'teachassist-grades-detailed-2026-12-03.csv');
+});

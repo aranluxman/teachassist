@@ -24,7 +24,7 @@ const ROWS = [
   ["accessibility", "Accessibility", "Text size, font, and motion", GLYPHS.access],
   ["experience", "Experience", "Haptics, refresh button, and home layout", ICONS.hand],
   ["notifications", "Notifications", "Reminders and updates", GLYPHS.bell],
-  ["privacy", "Courses & Privacy", "Grade visibility and preferences", GLYPHS.shield],
+  ["privacy", "Courses & Privacy", "Grade visibility, export and app lock", GLYPHS.shield],
   ["install", "Install the App", "Add to your home screen", ICONS.download],
   ["account", "Account & Data", "Sign in, refresh, or delete data", ICONS.database],
 ];

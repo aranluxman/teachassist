@@ -17,14 +17,18 @@ import { initMotion, motionEnabled, shake, replay } from "./motion.js";
 import { applyPreferences } from "./personalization.js";
 import { CONTACT_FORM_URL, CONTACT_EMAIL } from "./config.js";
 import { setSharedDevice } from "./device-store.js";
+import { appLocked, markAppUnlocked } from "./app-lock.js";
 registerServiceWorker();
 
 // Motion follows the same Settings toggle the app uses.
 applyPreferences();
 initMotion();
 
-// Already signed in? Go straight to the app.
-if (isLoggedIn()) window.location.replace("app.html");
+// Already signed in, or locked behind Face ID / fingerprint? Go straight to the
+// app: it shows its own lock screen. "?password" comes from that lock screen's
+// "Use your password instead", so stay here for the password then.
+const wantsPassword = new URLSearchParams(location.search).has("password");
+if (!wantsPassword && (isLoggedIn() || appLocked())) window.location.replace("app.html");
 
 // ── Install ("Install app", or the iPhone steps) ────────────────────────────
 const installSlot = document.getElementById("install-slot");
@@ -174,6 +178,7 @@ passkeyButton.addEventListener("click", async () => {
   passkeyLabel.textContent = "Verifying your device…";
   try {
     await unlockDeviceSignIn();
+    markAppUnlocked();
     passkeyLabel.textContent = "Signed in ✓";
     leaveTo("app.html");
   } catch (error) {
@@ -245,6 +250,7 @@ form.addEventListener("submit", async (e) => {
   setSharedDevice(document.getElementById("shared-device").checked);
   try {
     await login(num, pass);
+    markAppUnlocked();
     progress.opening();
     password.value = "";
     submit.classList.remove("is-busy");

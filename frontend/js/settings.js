@@ -20,14 +20,13 @@ import {
   studentNumber,
   signOut,
   getCourses,
+  getSavedCourses,
   isDemo,
-  canEnableDeviceSignIn,
-  deviceSignInEnabled,
-  enableDeviceSignIn,
-  disableDeviceSignIn,
-  lockDeviceSignIn,
 } from "./ta-client.js";
 import { deviceVerificationAvailable, deviceVerificationError } from "./device-sign-in.js";
+import { appLockMode, enableAppLock, disableAppLock, lockApp } from "./app-lock.js";
+import { deliverGrades } from "./grade-export.js";
+import { isSharedDevice } from "./device-store.js";
 import { mountThumb, stagger } from "./motion.js";
 import { TEXT_SIZES, FONTS, preloadFonts } from "./customize.js";
 import { APPEARANCES, COLORS, applyTheme, orbFill, setTheme, themeChoice, themeLabel } from "./theme.js";
@@ -239,9 +238,9 @@ const PAGES = {
   privacy: ["Courses & Privacy", () => [switchGroup("", "", [
     ["hideMarks", "Hide grades", "Conceal marks everywhere: courses, GPA, Dreams and notifications. Also the eye button on your courses"],
     ["currentTermOnly", "Current semester only", "Hide courses from other semesters"],
-  ])]],
+  ]), privacyCard()]],
   install: ["Install the App", () => [installCard() || el(`<section class="card settings-group"><p class="group-note">TeachAssist is already installed on this device.</p></section>`)]],
-  account: ["Account & Data", () => [accountCard(), ...(canEnableDeviceSignIn() ? [deviceSignInCard()] : [])]],
+  account: ["Account & Data", () => [accountCard()]],
   help: ["Help & Legal", () => [contactCard(), legalCard()]],
 };
 export const SETTINGS_PAGES = ["theme", ...Object.keys(PAGES)];
@@ -282,64 +281,106 @@ export async function renderSettings(container) {
   stagger(container.children);
 }
 
-function deviceSignInCard() {
-  const card = el(`<section class="card settings-group">
-    <h2>Device sign-in</h2>
-    <p class="group-note">Use a passkey with Touch ID, Face ID, or your device PIN on supported devices. You can still use your TeachAssist password.</p>
-    <div class="rows hidden" data-passkey-controls>
-      <button type="button" class="row" data-passkey-toggle>
-        ${iconTile("shield")}
-        <span class="row-main"><span class="row-title" data-passkey-label></span></span>
-      </button>
-      <button type="button" class="row hidden" data-passkey-lock>
-        ${iconTile("lock")}
-        <span class="row-main"><span class="row-title">Lock now</span></span>
-      </button>
-    </div>
-    <p class="group-note" role="status" data-passkey-status></p>
-  </section>`);
-  const controls = card.querySelector("[data-passkey-controls]");
-  const toggle = card.querySelector("[data-passkey-toggle]");
-  const label = card.querySelector("[data-passkey-label]");
-  const lock = card.querySelector("[data-passkey-lock]");
-  const status = card.querySelector("[data-passkey-status]");
-  function renderControls() {
-    const enabled = deviceSignInEnabled();
-    label.textContent = enabled ? "Turn off device sign-in" : "Set up device sign-in";
-    lock.classList.toggle("hidden", !enabled);
-  }
+const CHEVRON = `<span class="pref-chev" aria-hidden="true">${GLYPHS.chevron}</span>`;
 
-  deviceVerificationAvailable().then(available => {
-    if (available || deviceSignInEnabled()) {
-      renderControls();
-      controls.classList.remove("hidden");
-    } else {
-      status.textContent = "Device sign-in is unavailable in this browser.";
-    }
-  });
-  toggle.addEventListener("click", async () => {
+/** Courses & Privacy: Export Grades and Lock App with Biometrics. */
+function privacyCard() {
+  const card = el(`<section class="card settings-group preference-list privacy-card">
+    <button type="button" class="preference-row pref-link" data-export>
+      <span><b>Export Grades</b><small>Prepare a simple or detailed export of your grades.</small></span>${CHEVRON}
+    </button>
+    <label class="preference-row">
+      <span><b>Lock App with Biometrics</b><small>Require your fingerprint, face, or screen lock to unlock the app.</small></span>
+      <input type="checkbox" role="switch" data-lock-toggle aria-describedby="lock-status">
+    </label>
+    <button type="button" class="preference-row pref-link hidden" data-lock-now>
+      <span><b>Lock now</b><small>It also locks each time you open the app, and after 1 minute away.</small></span>${CHEVRON}
+    </button>
+    <p class="group-note lock-status" id="lock-status" role="status" aria-live="polite" data-lock-status></p>
+  </section>`);
+  card.querySelector("[data-export]").onclick = openExportSheet;
+
+  const toggle = card.querySelector("[data-lock-toggle]");
+  const lockNow = card.querySelector("[data-lock-now]");
+  const status = card.querySelector("[data-lock-status]");
+  const ON = {
+    encrypted: "On. Your saved sign-in is encrypted on this device and only opens with your face, fingerprint or screen lock.",
+    check: "On. TeachAssist asks for your face, fingerprint or screen lock each time it opens.",
+  };
+  const show = () => {
+    const mode = appLockMode();
+    toggle.checked = !!mode;
+    lockNow.classList.toggle("hidden", !mode);
+    status.textContent = ON[mode] || "";
+  };
+  show();
+  if (isDemo() || isSharedDevice()) {
     toggle.disabled = true;
-    lock.disabled = true;
-    status.textContent = "";
+    status.textContent = isDemo() ? "Sign in with your TeachAssist account to lock the app." : "The app lock isn’t available on a shared computer.";
+  } else {
+    deviceVerificationAvailable().then((ok) => {
+      if (ok || appLockMode()) return;
+      toggle.disabled = true;
+      status.textContent = "This browser can’t use your face, fingerprint or screen lock. Try Safari or Chrome on your phone.";
+    });
+  }
+  toggle.addEventListener("change", async () => {
+    toggle.disabled = true;
     try {
-      if (deviceSignInEnabled()) {
-        disableDeviceSignIn();
-        status.textContent = "Device sign-in is off.";
-      } else {
+      if (toggle.checked) {
         status.textContent = "Waiting for your device…";
-        await enableDeviceSignIn();
-        status.textContent = "Device sign-in is on. Use Lock now to try it.";
+        await enableAppLock();
+      } else {
+        disableAppLock();
       }
+      show();
+      if (!toggle.checked) status.textContent = "Off. TeachAssist opens without asking.";
     } catch (error) {
+      show();
       status.textContent = deviceVerificationError(error);
     } finally {
       toggle.disabled = false;
-      lock.disabled = false;
-      renderControls();
     }
   });
-  lock.addEventListener("click", () => lockDeviceSignIn());
+  lockNow.onclick = () => lockApp();
   return card;
+}
+
+/** Export Grades sheet: pick simple or detailed, then save or share the file. */
+function openExportSheet() {
+  const body = el(`<div class="export-sheet">
+    <p class="group-note">Makes a spreadsheet file (CSV) you can open in Excel, Numbers or Google Sheets. It’s created on this device; nothing is uploaded.</p>
+    <div class="export-options">
+      <button type="button" class="export-option" data-kind="simple">
+        ${iconTile("list")}
+        <span><b>Simple</b><small>One row per course: course, teacher, current mark and midterm.</small></span>
+      </button>
+      <button type="button" class="export-option" data-kind="detailed">
+        ${iconTile("chart")}
+        <span><b>Detailed</b><small>Every assessment, with each strand’s mark, score, weight, date and feedback.</small></span>
+      </button>
+    </div>
+    <p class="group-note export-status" role="status" aria-live="polite" data-export-status></p>
+  </div>`);
+  const status = body.querySelector("[data-export-status]");
+  const buttons = [...body.querySelectorAll("[data-kind]")];
+  for (const button of buttons) {
+    button.onclick = async () => {
+      buttons.forEach((b) => (b.disabled = true));
+      status.textContent = "Preparing your grades…";
+      try {
+        const courses = await getCourses().catch(async () => (await getSavedCourses())?.courses);
+        if (!Array.isArray(courses) || !courses.length) throw new Error("No grades to export yet. Open your courses first, then try again.");
+        const result = await deliverGrades(courses, button.dataset.kind);
+        status.textContent = result === "cancelled" ? "" : result === "shared" ? "Done ✓" : "Downloaded ✓ Check your Downloads folder.";
+      } catch (error) {
+        status.textContent = error?.message || "Couldn’t export your grades. Try again.";
+      } finally {
+        buttons.forEach((b) => (b.disabled = false));
+      }
+    };
+  }
+  openSheet("Export Grades", body, { className: "export-grades-sheet" });
 }
 
 /** Account & Data: who is signed in, refresh, Sign Out, Delete my data. */
