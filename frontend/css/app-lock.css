@@ -1,0 +1,294 @@
+/* ==========================================================================
+   App lock screen ("TeachAssist has been locked.") + Courses & Privacy rows
+   --------------------------------------------------------------------------
+   A full-screen layer in the student's own theme: an accent aurora, a glass
+   emblem with slow orbiting rings, and one clear Unlock button. The app
+   behind it is hidden and inert until the device verifies the student.
+   ========================================================================== */
+
+/* Nothing of the app shows (or can be tabbed to) while locked. */
+html.is-app-locked .shell,
+html.is-app-locked #notice,
+html.is-app-locked #modal-root { visibility: hidden; }
+html.is-app-locked,
+html.is-app-locked body { overflow: hidden; }
+
+.app-lock {
+  --lock-a: var(--accent, #4f46e5);
+  --lock-b: var(--accent-2, #0f766e);
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: center;
+  padding: max(28px, env(safe-area-inset-top)) 24px max(22px, env(safe-area-inset-bottom));
+  background: var(--bg, #f4f6fb);
+  color: var(--text, #111);
+  font-family: var(--font, inherit);
+  overflow: hidden;
+  isolation: isolate;
+  opacity: 0;
+  transition: opacity 260ms ease;
+}
+.app-lock.is-in { opacity: 1; }
+.app-lock.is-unlocked { opacity: 0; transform: scale(1.04); transition: opacity 380ms ease, transform 420ms cubic-bezier(.2, .8, .2, 1); }
+
+/* Aurora: three soft accent glows drifting behind everything. */
+.app-lock-sky { position: absolute; inset: -20%; z-index: -1; pointer-events: none; }
+.app-lock-sky span {
+  position: absolute;
+  width: 60vmax;
+  height: 60vmax;
+  border-radius: 50%;
+  filter: blur(70px);
+  opacity: .5;
+}
+.app-lock-sky span:nth-child(1) { left: -8%; top: -6%; background: radial-gradient(closest-side, color-mix(in srgb, var(--lock-a) 70%, transparent), transparent); }
+.app-lock-sky span:nth-child(2) { right: -12%; top: 18%; background: radial-gradient(closest-side, color-mix(in srgb, var(--lock-b) 55%, transparent), transparent); }
+.app-lock-sky span:nth-child(3) { left: 22%; bottom: -18%; background: radial-gradient(closest-side, color-mix(in srgb, var(--lock-a) 45%, #a855f7 30%), transparent); opacity: .35; }
+/* A faint grid gives the "instrument panel" feel without competing with the text. */
+.app-lock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--text, #000) 6%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--text, #000) 6%, transparent) 1px, transparent 1px);
+  background-size: 34px 34px;
+  mask-image: radial-gradient(ellipse 70% 55% at 50% 42%, #000 20%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 55% at 50% 42%, #000 20%, transparent 75%);
+  pointer-events: none;
+}
+
+.app-lock-center {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  width: min(100%, 400px);
+  gap: 0;
+}
+
+/* Emblem: glass disc, gradient core, two orbiting rings. */
+.app-lock-emblem {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 30px;
+}
+.app-lock-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 55%, color-mix(in srgb, var(--lock-a) 85%, transparent) 75%, transparent 90%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+}
+.app-lock-ring-2 {
+  inset: 14px;
+  background: conic-gradient(from 180deg, transparent 0 60%, color-mix(in srgb, var(--lock-b) 80%, transparent) 80%, transparent 92%);
+}
+.app-lock-core {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  border-radius: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--accent-contrast, #fff);
+  background: linear-gradient(150deg, color-mix(in srgb, var(--lock-a) 70%, #fff 30%), var(--lock-a) 55%, color-mix(in srgb, var(--lock-a) 70%, var(--lock-b)));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .45),
+    inset 0 -10px 22px rgba(0, 0, 0, .18),
+    0 18px 40px -14px color-mix(in srgb, var(--lock-a) 75%, transparent),
+    0 0 0 8px color-mix(in srgb, var(--lock-a) 12%, transparent);
+}
+/* Specular highlight across the top of the glass core. */
+.app-lock-core::before {
+  content: "";
+  position: absolute;
+  inset: 3px 6px auto;
+  height: 42%;
+  border-radius: 24px 24px 50% 50% / 24px 24px 18px 18px;
+  background: linear-gradient(rgba(255, 255, 255, .42), rgba(255, 255, 255, 0));
+  pointer-events: none;
+}
+.app-lock-core svg { width: 44px; height: 44px; position: relative; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .18)); }
+
+.app-lock h1 {
+  margin: 0 0 12px;
+  font-size: calc(28px * var(--ts, 1));
+  line-height: 1.15;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.app-lock-center > p:not(.app-lock-status) {
+  margin: 0 0 30px;
+  max-width: 34ch;
+  color: var(--text-secondary, #555);
+  font-size: calc(15px * var(--ts, 1));
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+/* Unlock: an accent liquid-glass pill. */
+.app-lock-unlock {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: min(100%, 300px);
+  min-height: 56px;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: calc(17px * var(--ts, 1));
+  font-weight: 650;
+  color: var(--accent-contrast, #fff);
+  cursor: pointer;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--lock-a) 78%, #fff 22%), var(--lock-a));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .4),
+    inset 0 -2px 0 rgba(0, 0, 0, .12),
+    0 14px 30px -12px color-mix(in srgb, var(--lock-a) 85%, transparent);
+  overflow: hidden;
+  transition: transform 140ms ease, box-shadow 200ms ease, opacity 160ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.app-lock-unlock::after {
+  /* a soft sheen sweeping across the glass */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, .28) 48%, transparent 64%);
+  transform: translateX(-110%);
+  pointer-events: none;
+}
+.app-lock-unlock svg { width: 24px; height: 24px; flex: none; }
+.app-lock-unlock:not(:disabled):active { transform: scale(.97); }
+.app-lock-unlock:disabled { opacity: .7; cursor: progress; }
+.app-lock-unlock:focus-visible { outline: 3px solid color-mix(in srgb, var(--lock-a) 45%, transparent); outline-offset: 4px; }
+
+.app-lock-status {
+  min-height: 1.5em;
+  margin: 14px 0 6px;
+  max-width: 34ch;
+  font-size: calc(13.5px * var(--ts, 1));
+  line-height: 1.45;
+  color: var(--danger, #c0392b);
+}
+.app-lock-status:empty { margin: 8px 0 0; }
+.app-lock-alt {
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: calc(14px * var(--ts, 1));
+  font-weight: 550;
+  color: var(--accent, #4f46e5);
+  text-decoration: none;
+}
+.app-lock-alt:hover { text-decoration: underline; }
+.app-lock-alt:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.app-lock-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.app-lock-brand { display: inline-flex; align-items: center; gap: 8px; }
+.app-lock-brand img { width: 26px; height: 26px; border-radius: 7px; }
+.app-lock-brand b { font-size: calc(17px * var(--ts, 1)); font-weight: 750; letter-spacing: -0.02em; }
+.app-lock-foot small {
+  font-size: calc(12px * var(--ts, 1));
+  color: var(--text-secondary, #666);
+}
+.app-lock:focus { outline: none; }
+
+/* Motion (only with the app's animations on and no reduced-motion request). */
+@media (prefers-reduced-motion: no-preference) {
+  html.m-on .app-lock-ring { animation: app-lock-orbit 9s linear infinite; }
+  html.m-on .app-lock-ring-2 { animation-duration: 13s; animation-direction: reverse; }
+  html.m-on .app-lock-sky span { animation: app-lock-drift 18s ease-in-out infinite alternate; }
+  html.m-on .app-lock-sky span:nth-child(2) { animation-duration: 23s; animation-delay: -6s; }
+  html.m-on .app-lock-sky span:nth-child(3) { animation-duration: 27s; animation-delay: -11s; }
+  html.m-on .app-lock-unlock::after { animation: app-lock-sheen 4.8s ease-in-out 1.2s infinite; }
+  html.m-on .app-lock.is-in .app-lock-center > * { animation: app-lock-rise 520ms cubic-bezier(.2, .8, .2, 1) both; }
+  html.m-on .app-lock.is-in .app-lock-center > :nth-child(2) { animation-delay: 60ms; }
+  html.m-on .app-lock.is-in .app-lock-center > :nth-child(3) { animation-delay: 110ms; }
+  html.m-on .app-lock.is-in .app-lock-center > :nth-child(n + 4) { animation-delay: 160ms; }
+  html.m-on .app-lock:has(.app-lock-unlock:disabled) .app-lock-ring { animation-duration: 1.6s; }
+}
+@keyframes app-lock-orbit { to { transform: rotate(360deg); } }
+@keyframes app-lock-drift { to { transform: translate(6%, 5%) scale(1.08); } }
+@keyframes app-lock-sheen { 0%, 60% { transform: translateX(-110%); } 85%, 100% { transform: translateX(110%); } }
+@keyframes app-lock-rise { from { opacity: 0; transform: translateY(14px); } }
+
+@media (max-height: 620px) {
+  .app-lock-emblem { width: 104px; height: 104px; margin-bottom: 20px; }
+  .app-lock-core { width: 68px; height: 68px; border-radius: 22px; }
+  .app-lock-core svg { width: 36px; height: 36px; }
+  .app-lock h1 { font-size: calc(24px * var(--ts, 1)); }
+  .app-lock-center > p:not(.app-lock-status) { margin-bottom: 22px; }
+}
+
+/* ---- Courses & Privacy: link rows that sit with the switches ---------------- */
+.preference-row.pref-link {
+  width: 100%;
+  margin: 0;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.preference-row.pref-link.hidden { display: none; }
+.privacy-card .preference-row:has(+ .preference-row.pref-link.hidden + .lock-status),
+.privacy-card .preference-row:has(+ .lock-status) { border-bottom: 0; }
+.pref-chev { display: grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--text-secondary); opacity: .7; }
+.pref-chev svg { width: 16px; height: 16px; }
+.preference-row.pref-link:active { opacity: .7; }
+.preference-row.pref-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
+.privacy-card .lock-status { margin: 0; padding: 0 0 4px; font-size: calc(13px * var(--ts, 1)); }
+.privacy-card .lock-status:empty { display: none; }
+
+/* ---- Export Grades sheet ------------------------------------------------------ */
+.export-sheet { display: grid; gap: 14px; padding: 4px 2px 8px; }
+.export-sheet > .group-note { margin: 0; }
+.export-options { display: grid; gap: 10px; }
+.export-option {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  background: var(--glass, var(--card));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 18px)) saturate(1.4);
+  backdrop-filter: blur(var(--glass-blur, 18px)) saturate(1.4);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25);
+  transition: transform 120ms ease, border-color 160ms ease;
+}
+.export-option b { display: block; font-size: calc(15px * var(--ts, 1)); font-weight: 650; }
+.export-option small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: calc(13px * var(--ts, 1)); line-height: 1.45; }
+.export-option:not(:disabled):active { transform: scale(.98); }
+.export-option:not(:disabled):hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border)); }
+.export-option:disabled { opacity: .55; cursor: progress; }
+.export-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.export-status { margin: 0; min-height: 1.4em; }

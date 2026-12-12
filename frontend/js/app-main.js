@@ -25,6 +25,7 @@ import {
 } from "./motion.js";
 import { initGlass } from "./glass.js";
 import { initHaptics } from "./customize.js";
+import { gateApp, appLocked, watchAppLock } from "./app-lock.js";
 
 const screens = {
   profile: document.getElementById("screen-profile"),
@@ -96,7 +97,7 @@ async function render({ screen, arg }) {
   return ({ courses: renderCourses, profile: renderProfile, dreams: renderDreams, settings: renderSettings })[screen](target);
 }
 const navigate = (screen, arg = "") => { if (!go(screen, arg)) return render({ screen, arg }); };
-window.addEventListener("hashchange", () => render(parseRoute(location.hash)));
+window.addEventListener("hashchange", () => { if (!appLocked()) render(parseRoute(location.hash)); });
 
 window.AppNav = {
   go: navigate,
@@ -136,13 +137,17 @@ window.addEventListener("resize", () =>
 );
 
 (async () => {
-  if (!requireLogin()) return;
+  // Locked? The lock screen comes first, in the student's own theme, and the
+  // app only loads once they unlock — never via the sign-in page.
   applyStoredTheme();
   initMotion();
+  registerServiceWorker();
+  await gateApp();
+  if (!requireLogin()) return;
+  watchAppLock();
   initGlass();
   initHaptics();
   startNotificationChecks();
-  registerServiceWorker();
   if (!location.hash) history.replaceState(null, "", "#courses");
   await render(parseRoute(location.hash));
   requestAnimationFrame(() =>
