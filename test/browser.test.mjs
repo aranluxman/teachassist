@@ -1,0 +1,169 @@
+// A local copy of the actual app. No credentials, production services or
+// third-party requests. Uses the WebDriver binaries on GitHub's Ubuntu image.
+// Install a matching browser/driver on PATH to run the same test locally.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+
+const mime = {
+  html: "text/html", js: "text/javascript", css: "text/css", json: "application/json",
+  webmanifest: "application/manifest+json", png: "image/png", webp: "image/webp", svg: "image/svg+xml",
+};
+async function serve(t) {
+  const api = { offline: false, marks: 0 };
+  const server = createServer(async (req, res) => {
+    const path = new URL(req.url, "http://localhost").pathname;
+    // Test a phone-sized viewport even on browsers with a minimum window width.
+    res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:");
+    if (path === "/frame") {
+      res.setHeader("Content-Type", "text/html");
+      return res.end('<!doctype html><iframe width="375" height="812" src="/index.html"></iframe>');
+    }
+    if (path.startsWith("/api/")) {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Cache-Control", "no-store");
+      if (path === "/api/marks" && req.method === "POST") {
+        api.marks++;
+        if (api.offline) { res.statusCode = 503; return res.end("{}"); }
+        res.setHeader("X-TeachAssist-Cred", "test-only");
+        res.setHeader("X-TeachAssist-Session", "test-session");
+        return res.end(JSON.stringify([{ code: "MTH1W1-02", name: "Math", currentMark: 86, evaluations: [] }]));
+      }
+      return res.end("{}");
+    }
+    const file = path === "/" ? "/index.html" : path;
+    const type = mime[file.split(".").pop()];
+    if (type && /^\/[a-zA-Z0-9_./-]+$/.test(file) && !file.includes("..")) {
+      try {
+        const content = await readFile(new URL("../frontend" + file, import.meta.url));
+        res.setHeader("Content-Type", type);
+        return res.end(content);
+      } catch { /* missing asset */ }
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  return { api, url: "http://127.0.0.1:" + server.address().port + "/frame" };
+}
+
+async function waitFor(check, label) {
+  const stop = Date.now() + 10000;
+  do {
+    if (await check()) return;
+    await delay(80);
+  } while (Date.now() < stop);
+  assert.fail("Timed out waiting for " + label);
+}
+
+async function connect(t, binary, options) {
+  const portPicker = createServer().listen(0, "127.0.0.1");
+  await once(portPicker, "listening");
+  const port = portPicker.address().port;
+  await new Promise(resolve => portPicker.close(resolve));
+  const driver = spawn(binary, ["--port=" + port], { stdio: "ignore" });
+  t.after(() => driver.kill());
+  const base = "http://127.0.0.1:" + port;
+  await waitFor(() => fetch(base + "/status").then(r => r.ok, () => false), binary);
+  const call = async (path, body, method = "POST") => {
+    const res = await fetch(base + path, {
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(25000),
+    });
+    const { value } = await res.json();
+    if (!res.ok) throw new Error(path + ": " + value.message);
+    return value;
+  };
+  const session = await call("/session", { capabilities: { alwaysMatch: options } });
+  const root = "/session/" + session.sessionId;
+  t.diagnostic(session.capabilities.browserName + " " + session.capabilities.browserVersion);
+  const send = (path, body = {}) => call(root + path, body);
+  const execute = (script, ...args) => send("/execute/sync", { script, args });
+  const find = async (css) => {
+    await waitFor(() => execute("return !!document.querySelector(arguments[0])", css), css);
+    const element = await send("/element", { using: "css selector", value: css });
+    return "/element/" + element["element-6066-11e4-a52e-4f735466cecf"];
+  };
+  const click = async (css) => send(await find(css) + "/click");
+  const type = async (css, text) => send(await find(css) + "/value", { text });
+  const visit = async (url) => { await send("/url", { url }); await send("/frame", { id: 0 }); };
+  return { visit, click, type, find, execute, close: () => call(root, undefined, "DELETE") };
+}
+
+for (const [binary, options] of [
+  ["chromedriver", { browserName: "chrome", "goog:chromeOptions": { args: ["--headless", "--force-prefers-reduced-motion", "--disable-dev-shm-usage"] } }],
+  ["geckodriver", { browserName: "firefox", "moz:firefoxOptions": { args: ["-headless"], prefs: { "ui.prefersReducedMotion": 1 } } }],
+]) {
+  const available = spawnSync(binary, ["--version"], { timeout: 3000 }).status === 0;
+  test(binary + " sign-in, refresh recovery, demo and narrow layouts", {
+    skip: available ? false : binary + " is not installed", timeout: 120000,
+  }, async (t) => {
+    const { url, api } = await serve(t);
+    const { visit, click, type, find, execute, close } = await connect(t, binary, options);
+    const fits = async (screen) => {
+      const [width, content] = await execute("return [innerWidth, document.documentElement.scrollWidth]");
+      assert.ok(width <= 390 && content <= width + 1, screen + " width " + content + " for " + width);
+    };
+    try {
+      await visit(url);
+      await find("#auth-submit:enabled");
+      await fits("Sign in");
+      await click("#auth-submit");
+      await find('#student[aria-invalid="true"]');
+      await type("#student", "1000");
+      await click("#auth-submit");
+      await type("#password", "fixture only");
+      await click("#change-number");
+      assert.equal(await execute("return document.querySelector('#password').value"), "");
+      await click("#auth-submit");
+      await type("#password", "fixture only");
+      await click("#shared-device");
+      await click("#auth-submit");
+      await find(".course-card");
+      assert.equal(await execute("return localStorage.getItem('ta_student_number')"), null);
+      assert.equal(await execute("return sessionStorage.getItem('ta_student_number')"), "1000");
+      api.offline = true;
+      await click("[data-refresh]");
+      await waitFor(() => execute("return document.querySelector('.g-status')?.textContent.includes('failed')"), "failed refresh");
+      assert.match(await execute("return document.querySelector('.course-card').innerText"), /86\.0/);
+      api.offline = false;
+      await click("[data-refresh]");
+      await waitFor(() => execute("return document.querySelector('.g-status')?.textContent.includes('Updated')"), "refresh recovery");
+      await click(".course-card");
+      await find("#screen-detail:not(.hidden) [data-back]");
+      assert.equal(await execute("return location.hash"), "#course/MTH1W1-02");
+      await click("#screen-detail [data-back]");
+      await find("#screen-courses:not(.hidden) .course-card");
+      await execute("sessionStorage.clear()");
+      await visit(url);
+      await click("#demo-btn");
+      await find("#screen-courses .course-card");
+      const before = api.marks;
+      await fits("Courses");
+      await click("[data-privacy]");
+      await find(".course-card .g-masked");
+      await click('#tabbar [data-tab="guidance"]');
+      await find(".gh-hub");
+      await fits("Guidance");
+      await click(".gh-cal-btn:not(.gh-ai-btn)");
+      await find(".cal-app");
+      await fits("Calendar");
+      await click(".cal-app [data-add]");
+      await find('[role="dialog"]');
+      await click('[role="dialog"] [data-close]');
+      await waitFor(() => execute("return !document.querySelector('[role=dialog]')"), "close sheet");
+      await click('#tabbar [data-tab="settings"]');
+      await find("#screen-settings:not(.hidden) h1");
+      await fits("Settings");
+      await click('#tabbar [data-tab="dreams"]');
+      await find("#screen-dreams:not(.hidden) h1");
+      await fits("Dreams");
+      assert.equal(api.marks, before, "demo does not contact the marks service");
+    } finally { await close(); }
+  });
+}
