@@ -1,6 +1,7 @@
 // Pages advanced-mode entry point. Deploy the sign-in service with the site so
 // a frontend release cannot depend on an out-of-date standalone Worker.
 import worker from './index.js';
+import { readJson } from './request-json.js';
 import { handleStore, withSavedMarks, storeConfigured, storeKeyKind, loadRow, readRow, savedCourses } from './store.js';
 import { handleNotes } from './notes.js';
 import { handleChat, chatConfigured } from './chat.js';
@@ -12,18 +13,7 @@ import { subjectFor } from './session.js';
 /** A small JSON body read from a copy of the request; null if missing, over 8 KB or not JSON. */
 async function peekJson(request) {
   try {
-    const reader = request.clone().body?.getReader();
-    if (!reader) return null;
-    let text = '';
-    const decoder = new TextDecoder();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-      // The sign-in handler rejects bodies this large itself.
-      if (text.length > 8192) { await reader.cancel(); return null; }
-    }
-    return JSON.parse(text);
+    return await readJson(request.clone(), 8192);
   } catch { return null; }
 }
 const studentNumberIn = (body) => {

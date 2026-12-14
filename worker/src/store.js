@@ -6,9 +6,10 @@
 // student subject carried in their session token, so no student number is stored.
 // The table has row-level security on and no public policies.
 //   NEXT_PUBLIC_SUPABASE_URL (or SUPABASE_URL)
-//   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (or SUPABASE_SERVICE_KEY)
+//   SUPABASE_SERVICE_KEY (server secret only)
 // ============================================================================
 
+import { readJson } from './request-json.js';
 import { readSessionWith } from './session.js';
 import { sessionKeys } from './keys.js';
 
@@ -18,17 +19,11 @@ const MAX_BODY = 60000;
 const json = (body, status = 200, headers = {}) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 
-// The table itself is locked (RLS on, no policies); all access goes through
-// two SECURITY DEFINER functions (ta_load / ta_save) that only accept a
-// student's one-way subject id. Use the secret key: once
-// supabase/lock-functions.sql has run, the publishable key can't call them.
+// Public key names are recognized only for configuration diagnostics.
+// Supabase RPC access requires the server secret, including for legacy JWTs.
 const apiKey = (env) => env.SUPABASE_SERVICE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || '';
 
-/**
- * Which kind of Supabase key cloud saving uses: "secret", "publishable" or
- * "none" — never the key itself. Once this reads "secret" on the live site,
- * the public roles can lose access to ta_load / ta_save (see supabase/).
- */
+/** Report the kind of key present without returning any key material. */
 export function storeKeyKind(env) {
   const key = apiKey(env);
   if (!key) return 'none';
@@ -41,12 +36,17 @@ export function storeKeyKind(env) {
   } catch { return 'unknown'; }
 }
 const baseUrl = (env) => (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
-export const storeConfigured = (env) => !!(baseUrl(env) && apiKey(env) && env.API_KEY);
+export const storeConfigured = (env) => !!(baseUrl(env) && env.SUPABASE_SERVICE_KEY && storeKeyKind(env) === "secret" && env.API_KEY);
 
 export async function rpc(env, name, args) {
+  if (!storeConfigured(env)) throw new Error("Cloud saving is not configured");
+  const serviceKey = env.SUPABASE_SERVICE_KEY;
+  // New opaque secrets are API keys, not JWT bearer tokens.
+  const headers = { apikey: serviceKey, "Content-Type": "application/json" };
+  if (!serviceKey.startsWith("sb_secret_")) headers.Authorization = `Bearer ${serviceKey}`;
   return fetch(`${baseUrl(env)}/rest/v1/rpc/${name}`, {
     method: 'POST',
-    headers: { apikey: apiKey(env), Authorization: `Bearer ${apiKey(env)}`, 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(8000),
   });
@@ -217,27 +217,6 @@ export function cleanGoals(list) {
   })).filter((g) => g.title);
 }
 
-/** Parse a JSON body, stopping as soon as it passes MAX_BODY bytes. */
-export async function readJson(request, limit = MAX_BODY) {
-  const tooLarge = () => Object.assign(new Error('too large'), { status: 413 });
-  if (Number(request.headers.get('content-length')) > limit) throw tooLarge();
-  const reader = request.body?.getReader();
-  if (!reader) throw new Error('empty');
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) { await reader.cancel(); throw tooLarge(); }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
-
 /**
  * GET /api/store → saved dreams + goals. PUT /api/store → save them.
  * DELETE /api/store → delete the signed-in student's whole backup.
@@ -262,7 +241,7 @@ export async function handleStore(request, env) {
   if (request.method !== 'PUT') return json({ error: 'Use GET, PUT or DELETE.' }, 405);
 
   let body;
-  try { body = await readJson(request); }
+  try { body = await readJson(request, MAX_BODY); }
   catch (err) { return json({ error: err.status === 413 ? 'That is too much data.' : 'Invalid data.' }, err.status || 400); }
   const columns = {};
   if ('dreams' in body) { const d = cleanDreams(body.dreams); if (!d) return json({ error: 'Invalid dreams.' }, 400); columns.dreams = d; }

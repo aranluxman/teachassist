@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Miniflare } from 'miniflare';
+import { readJson } from '../src/request-json.js';
 import { issueSession, subjectFor } from '../src/session.js';
-import { mergeMarks, hasMark, savedCourses, cleanDreams, cleanGoals, storeKeyKind, hasData } from '../src/store.js';
+import { mergeMarks, hasMark, savedCourses, cleanDreams, cleanGoals, storeKeyKind, storeConfigured, rpc, hasData } from '../src/store.js';
+
+// Requests must be JSON objects and the cap applies to actual UTF-8 bytes.
+{
+  const post = (body) => new Request('https://fixture.invalid/', { method: 'POST', body });
+  for (const body of ['null', 'false', '[]', '"text"', '']) {
+    await assert.rejects(readJson(post(body), 100));
+  }
+  const valid = '{"v":"é"}';
+  assert.deepEqual(await readJson(post(valid), 10), { v: 'é' });
+  const request = post(valid);
+  await assert.rejects(readJson(request.clone(), 9), { status: 413 });
+  assert.equal(await request.text(), valid);
+}
 
 // ---- pure helpers -----------------------------------------------------------
 // A report that failed to load must not wipe the assignments saved last time.
@@ -48,6 +62,26 @@ assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: 'sb_secret_fake', NEXT_PUBLIC_
 assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: 'sb_publishable_fake' }), 'publishable', 'a publishable key pasted in the secret slot is caught');
 assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: fakeJwt('service_role') }), 'secret', 'legacy service_role key');
 assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: fakeJwt('anon') }), 'publishable', 'legacy anon key');
+{
+  const env = { SUPABASE_URL: 'https://fixture.invalid', API_KEY: 'fixture' };
+  for (const config of [
+    { NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fake' },
+    { SUPABASE_SERVICE_KEY: 'sb_publishable_fake' },
+    { SUPABASE_SERVICE_KEY: fakeJwt('anon') },
+  ]) assert.equal(storeConfigured({ ...env, ...config }), false);
+  const legacy = fakeJwt('service_role');
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_, init) => {
+      assert.equal(init.headers.apikey, legacy);
+      assert.equal(init.headers.Authorization, 'Bearer ' + legacy);
+      return new Response('{}');
+    };
+    await rpc({ ...env, SUPABASE_SERVICE_KEY: legacy }, 'ta_load', {});
+  } finally {
+    globalThis.fetch = original;
+  }
+}
 const old = [{ code: 'MTH1W1-01', name: 'Math', currentMark: 91, evaluations: [{ name: 'Quiz' }] }, { code: 'ENG1D1-01', name: 'English', currentMark: 85 }];
 assert.equal(hasMark({ currentMark: 0 }), false, 'a 0% from TeachAssist is not a real mark');
 {
@@ -115,7 +149,8 @@ const upstream = async (request) => {
   const url = new URL(request.url);
   if (url.hostname === 'proj.supabase.co') {
     calls.push(url.pathname);
-    assert.equal(request.headers.get('apikey'), 'sb_publishable_test');
+    assert.equal(request.headers.get('apikey'), 'sb_secret_test');
+    assert.equal(request.headers.has('authorization'), false, 'opaque secrets are not JWTs');
     if (supabaseDown) return new Response('down', { status: 500 });
     const body = await request.json();
     if (url.pathname.endsWith('/ta_load') && loadDown) return new Response('down', { status: 500 });
@@ -145,7 +180,7 @@ const base = 'https://teachassist.pages.dev';
 const mf = new Miniflare({
   modules: true, script, compatibilityDate: '2025-09-01',
   serviceBindings: { ASSETS: () => new Response('asset') }, outboundService: upstream,
-  bindings: { API_KEY: 'server-secret', NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co', NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test' },
+  bindings: { API_KEY: 'server-secret', NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SERVICE_KEY: 'sb_secret_test' },
 });
 const signIn = async (user) => {
   const res = await mf.dispatchFetch(`${base}/api/marks`, { method: 'POST', headers: { Origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: 'pw' }) });
@@ -156,7 +191,7 @@ const store = (token, method = 'GET', body) => mf.dispatchFetch(`${base}/api/sto
 try {
   const status = await (await mf.dispatchFetch(`${base}/api/status`)).json();
   assert.equal(status.cloudSave, true);
-  assert.doesNotMatch(JSON.stringify(status), /sb_publishable_test|server-secret/, 'status never reveals values');
+  assert.doesNotMatch(JSON.stringify(status), /sb_secret_test|server-secret/, 'status never reveals values');
 
   // Auth: no token, forged token.
   assert.equal((await store('', 'GET')).status, 401);

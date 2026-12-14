@@ -451,6 +451,35 @@ var sessionKeys = (env) => distinct(env.SESSION_SECRET, env.API_KEY);
 var vaultKeys = (env) => distinct(env.VAULT_SECRET, env.API_KEY);
 var idKey = (env) => env.API_KEY || "";
 
+// worker/src/request-json.js
+async function readJson(request, limit) {
+  const tooLarge = () => Object.assign(new Error("too large"), { status: 413 });
+  if (Number(request.headers.get("content-length")) > limit) throw tooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) throw new Error("empty");
+  const chunks = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      reader.cancel().catch(() => null);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  const parsed = JSON.parse(new TextDecoder().decode(bytes));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected a JSON object");
+  return parsed;
+}
+
 // worker/src/index.js
 var DASHBOARD_ORIGIN = "https://ta.intelligentautomations.ca";
 var REQUIRE_API_KEY = true;
@@ -485,7 +514,7 @@ var STRAND_COLOURS = {
 };
 var COURSE_CODE_RE = /\b([A-Z]{2,5}\d[A-Z0-9]{1,3}(?:-\d{1,2})?)\b/;
 var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-var DEBUG = true;
+var DEBUG = false;
 var { login, loginResponse, fetchWithSession, assertLoggedIn: assertLoggedIn2 } = createTeachAssistSession({
   origin: TA_ORIGIN,
   loginUrl: LOGIN_URL,
@@ -560,26 +589,7 @@ var index_default = {
     let quick = false;
     if (request.method === "POST") {
       try {
-        const reader = request.body?.getReader();
-        if (!reader) throw new Error();
-        let size = 0, chunks = [];
-        for (; ; ) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > 8192) {
-            await reader.cancel();
-            return json({ error: "Sign-in request is too large." }, 413);
-          }
-          chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.length;
-        }
-        const b = JSON.parse(new TextDecoder().decode(bytes));
+        const b = await readJson(request, 8192);
         if (typeof b?.username !== "string" || !/^\d{1,20}$/.test(b.username.trim())) throw new Error();
         const username = b.username.trim();
         quick = b.quick === true;
@@ -592,7 +602,8 @@ var index_default = {
           }
           creds = { username, password: opened.password, signedInAt: opened.signedInAt, loginId: opened.loginId };
         } else throw new Error();
-      } catch {
+      } catch (err) {
+        if (err?.status === 413) return json({ error: "Sign-in request is too large." }, 413);
         return json({ error: "Enter your student number and password." }, 400);
       }
     } else if (!env.TA_USERNAME || !env.TA_PASSWORD) {
@@ -1058,7 +1069,7 @@ function corsHeaders() {
   };
 }
 function json(data, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(data, null, 2), {
+  return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -1074,9 +1085,7 @@ function text(body, status = 200) {
   });
 }
 function safeMessage(err) {
-  let msg = err && err.message || String(err) || "Unknown error";
-  msg = msg.replace(/password=[^&\s]*/gi, "password=***");
-  return msg;
+  return err?.code === "TA_TIMEOUT" ? "The report took too long." : "The request could not be completed.";
 }
 function timingSafeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -1104,11 +1113,15 @@ function storeKeyKind(env) {
   }
 }
 var baseUrl = (env) => (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
-var storeConfigured = (env) => !!(baseUrl(env) && apiKey(env) && env.API_KEY);
+var storeConfigured = (env) => !!(baseUrl(env) && env.SUPABASE_SERVICE_KEY && storeKeyKind(env) === "secret" && env.API_KEY);
 async function rpc(env, name, args) {
+  if (!storeConfigured(env)) throw new Error("Cloud saving is not configured");
+  const serviceKey = env.SUPABASE_SERVICE_KEY;
+  const headers = { apikey: serviceKey, "Content-Type": "application/json" };
+  if (!serviceKey.startsWith("sb_secret_")) headers.Authorization = `Bearer ${serviceKey}`;
   return fetch(`${baseUrl(env)}/rest/v1/rpc/${name}`, {
     method: "POST",
-    headers: { apikey: apiKey(env), Authorization: `Bearer ${apiKey(env)}`, "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(8e3)
   });
@@ -1237,31 +1250,6 @@ function cleanGoals(list) {
     done: g?.done === true
   })).filter((g) => g.title);
 }
-async function readJson(request, limit = MAX_BODY) {
-  const tooLarge = () => Object.assign(new Error("too large"), { status: 413 });
-  if (Number(request.headers.get("content-length")) > limit) throw tooLarge();
-  const reader = request.body?.getReader();
-  if (!reader) throw new Error("empty");
-  const chunks = [];
-  let size = 0;
-  for (; ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      throw tooLarge();
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    bytes.set(c, at);
-    at += c.byteLength;
-  }
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
 async function handleStore(request, env) {
   if (!storeConfigured(env)) return json2({ error: "Cloud saving is not set up on this site yet.", configured: false }, 503);
   const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
@@ -1278,7 +1266,7 @@ async function handleStore(request, env) {
   if (request.method !== "PUT") return json2({ error: "Use GET, PUT or DELETE." }, 405);
   let body;
   try {
-    body = await readJson(request);
+    body = await readJson(request, MAX_BODY);
   } catch (err) {
     return json2({ error: err.status === 413 ? "That is too much data." : "Invalid data." }, err.status || 400);
   }
@@ -1522,7 +1510,7 @@ function modelsFor(env) {
   return [.../* @__PURE__ */ new Set([...own, ...DEFAULT_MODELS])];
 }
 function geminiErrorMessage(status, data) {
-  const s = data?.error?.status || "";
+  const s = ["PERMISSION_DENIED", "INTERNAL", "UNAVAILABLE", "INVALID_ARGUMENT", "NOT_FOUND"].includes(data?.error?.status) ? data.error.status : "";
   const msg = data?.error?.message || "";
   if (status === 400 && /api key/i.test(msg)) return "The AI key on this site is not valid. The site owner needs to check GEMINI_API_KEY.";
   if (/location|region|country/i.test(msg)) return "Gemini is not available from this server location right now.";
@@ -1532,9 +1520,8 @@ function geminiErrorMessage(status, data) {
 async function handleChat(request, env) {
   try {
     return await chat(request, env);
-  } catch (err) {
-    console.log("Ask AI crashed", err?.name, err?.message);
-    return json4({ error: `The assistant hit an error (${String(err?.name || "Error").slice(0, 40)}). Try again.` }, 500);
+  } catch {
+    return json4({ error: "The assistant hit an error. Try again." }, 500);
   }
 }
 async function chat(request, env) {
@@ -1573,7 +1560,7 @@ async function chat(request, env) {
   }
   if (res.status === 429) return json4({ error: "The assistant is busy right now (free plan limit). Try again in a minute.", remaining }, 503);
   if (!res.ok) {
-    console.log("Gemini error", res.status, data?.error?.status, data?.error?.message);
+    console.log("Gemini error", res.status);
     return json4({ error: geminiErrorMessage(res.status, data), remaining }, 502);
   }
   const reply = replyText(data);
@@ -1616,20 +1603,7 @@ async function recordLoginFailure(kv, username, address, now = Date.now()) {
 // worker/src/pages.js
 async function peekJson(request) {
   try {
-    const reader = request.clone().body?.getReader();
-    if (!reader) return null;
-    let text2 = "";
-    const decoder2 = new TextDecoder();
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text2 += decoder2.decode(value, { stream: true });
-      if (text2.length > 8192) {
-        await reader.cancel();
-        return null;
-      }
-    }
-    return JSON.parse(text2);
+    return await readJson(request.clone(), 8192);
   } catch {
     return null;
   }

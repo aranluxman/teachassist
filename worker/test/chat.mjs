@@ -89,3 +89,5 @@ const gmix = geminiRequest(mixed).contents[1].parts;
 assert.deepStrictEqual(gmix[0], { text: "What is this?" });
 assert.deepStrictEqual(gmix[1], { inlineData: { mimeType: "image/png", data: px } });
 console.log("chat image tests passed");
+
+assert.doesNotMatch(geminiErrorMessage(500, { error: { status: "fixture detail", message: "fixture detail" } }), /fixture detail/);

@@ -2,6 +2,7 @@ import { createTeachAssistSession, TeachAssistError, extractCookies } from "./te
 import { issueSession, subjectFor } from "./session.js";
 import { sealCredential, openCredentialBox, loginRevoked } from "./vault.js";
 import { sessionKeys, vaultKeys, idKey } from "./keys.js";
+import { readJson } from "./request-json.js";
 /**
  * TeachAssist sign-in service. Student POSTs use only the submitted credentials
  * and return that student's marks without storing them in the owner cache.
@@ -98,9 +99,8 @@ const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
-// Print non-sensitive structural diagnostics to `wrangler tail`. NEVER logs
-// credentials, cookies or page contents. (Temporarily ON for debugging.)
-const DEBUG = true;
+// Keep diagnostic logging off in production.
+const DEBUG = false;
 
 // ╔══════════════════════════════════════════════════════════════════════════╗
 // ║  END OF CONFIG — you normally don't need to edit below this line           ║
@@ -193,20 +193,7 @@ export default {
     let quick = false;
     if (request.method === "POST") {
       try {
-        const reader = request.body?.getReader();
-        if (!reader) throw new Error();
-        let size = 0, chunks = [];
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > 8192) { await reader.cancel(); return json({ error: "Sign-in request is too large." }, 413); }
-          chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-        const b = JSON.parse(new TextDecoder().decode(bytes));
+        const b = await readJson(request, 8192);
         if (typeof b?.username !== "string" || !/^\d{1,20}$/.test(b.username.trim())) throw new Error();
         const username = b.username.trim();
         quick = b.quick === true;
@@ -222,7 +209,8 @@ export default {
           }
           creds = { username, password: opened.password, signedInAt: opened.signedInAt, loginId: opened.loginId };
         } else throw new Error();
-      } catch {
+      } catch (err) {
+        if (err?.status === 413) return json({ error: "Sign-in request is too large." }, 413);
         return json({ error: "Enter your student number and password." }, 400);
       }
     } else if (!env.TA_USERNAME || !env.TA_PASSWORD) {
@@ -1011,7 +999,7 @@ function corsHeaders() {
 
 /** JSON response helper that always carries the CORS headers. */
 function json(data, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(data, null, 2), {
+  return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -1029,15 +1017,9 @@ function text(body, status = 200) {
   });
 }
 
-/**
- * Return an error message that is safe to send to the client: never leak the
- * password even if it somehow appears in an error string.
- */
+// Do not echo arbitrary upstream errors into responses, saved reports or logs.
 function safeMessage(err) {
-  let msg = (err && err.message) || String(err) || "Unknown error";
-  // Defensive: strip anything that looks like our form fields' values.
-  msg = msg.replace(/password=[^&\s]*/gi, "password=***");
-  return msg;
+  return err?.code === "TA_TIMEOUT" ? "The report took too long." : "The request could not be completed.";
 }
 
 /** Constant-time string comparison for the API key check. */

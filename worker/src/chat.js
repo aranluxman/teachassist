@@ -20,7 +20,7 @@
 
 import { readSessionWith } from './session.js';
 import { sessionKeys } from './keys.js';
-import { readJson } from './store.js';
+import { readJson } from './request-json.js';
 
 export const DAILY_LIMIT = 30;
 const MAX_MESSAGES = 12;
@@ -192,7 +192,7 @@ export function modelsFor(env) {
 
 /** A message that says what went wrong, without exposing the key. */
 export function geminiErrorMessage(status, data) {
-  const s = data?.error?.status || '';
+  const s = ["PERMISSION_DENIED", "INTERNAL", "UNAVAILABLE", "INVALID_ARGUMENT", "NOT_FOUND"].includes(data?.error?.status) ? data.error.status : "";
   const msg = data?.error?.message || '';
   if (status === 400 && /api key/i.test(msg)) return 'The AI key on this site is not valid. The site owner needs to check GEMINI_API_KEY.';
   // Region blocks can come back as 403 too, so check them before permissions.
@@ -206,9 +206,8 @@ export async function handleChat(request, env) {
   // can only show a reason when the answer is JSON.
   try {
     return await chat(request, env);
-  } catch (err) {
-    console.log('Ask AI crashed', err?.name, err?.message);
-    return json({ error: `The assistant hit an error (${String(err?.name || 'Error').slice(0, 40)}). Try again.` }, 500);
+  } catch {
+    return json({ error: "The assistant hit an error. Try again." }, 500);
   }
 }
 
@@ -252,8 +251,8 @@ async function chat(request, env) {
   }
   if (res.status === 429) return json({ error: 'The assistant is busy right now (free plan limit). Try again in a minute.', remaining }, 503);
   if (!res.ok) {
-    // Logged for `wrangler pages deployment tail`; never includes the key.
-    console.log('Gemini error', res.status, data?.error?.status, data?.error?.message);
+    // Never log provider response text that could include student content.
+    console.log("Gemini error", res.status);
     return json({ error: geminiErrorMessage(res.status, data), remaining }, 502);
   }
   const reply = replyText(data);

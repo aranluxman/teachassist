@@ -265,8 +265,8 @@ Pages project settings (Settings → Variables and Secrets). Add every key as a 
 | Name | Purpose |
 | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_SERVICE_KEY` | Supabase **secret** key (`sb_secret_…`). Cloud saving uses it to call `ta_load`/`ta_save` |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Old fallback only. It stops working once `supabase/lock-functions.sql` has run |
+| `SUPABASE_SERVICE_KEY` | Supabase **secret** key (`sb_secret_…`). Keep this in the server secret store. The Worker sends opaque secrets only as `apikey` and supports legacy `service_role` JWTs |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Recognized for setup diagnostics only. A publishable key cannot enable cloud saving |
 | `API_KEY` | Each student's one-way id (it files their saved data in Supabase), plus the owner key for the standalone Worker. **Never change it**, or saved data detaches from students |
 | `SESSION_SECRET` | Signs one-hour session tokens. Falls back to `API_KEY` until set |
 | `VAULT_SECRET` | Seals saved logins. Falls back to `API_KEY` until set; boxes sealed with `API_KEY` still open, so adding it signs nobody out |

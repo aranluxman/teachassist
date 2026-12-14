@@ -10,7 +10,8 @@
 
 import { readSessionWith } from './session.js';
 import { sessionKeys } from './keys.js';
-import { rpc, readJson, storeConfigured } from './store.js';
+import { readJson } from './request-json.js';
+import { rpc, storeConfigured } from './store.js';
 
 const MAX_REQUEST = 512000;
 const MAX_NOTES_PER_SAVE = 50;
