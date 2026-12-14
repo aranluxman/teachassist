@@ -9,7 +9,7 @@
 // tombstones as notes, with no extra database table. Demo mode stays local.
 // ============================================================================
 
-import { readStudentData, writeStudentData } from "./student-store.js";
+import { readStudentData, writeStudentData, editTime, nextEdit } from "./student-store.js";
 import { request } from "./cloud-store.js";
 import { isDemo } from "./ta-client.js";
 
@@ -115,10 +115,10 @@ export function saveEvent(input) {
   const clean = cleanEvent(input);
   if (!clean) return null;
   const s = readCalendar();
-  const now = new Date().toISOString();
   const prev = s.events[clean.id];
+  const now = nextEdit(prev?.updatedAt);
   // A changed date or time earns fresh reminders.
-  const keepNotified = prev && prev.date === clean.date && !prev.deleted;
+  const keepNotified = prev && prev.date === clean.date && prev.time === clean.time && !prev.deleted;
   const next = { ...clean, notified: keepNotified ? prev.notified || {} : {}, deleted: false, createdAt: prev?.createdAt || now, updatedAt: now };
   s.events[clean.id] = next;
   if (!s.dirty.includes(clean.id)) s.dirty.push(clean.id);
@@ -131,7 +131,7 @@ export function saveEvent(input) {
 export function deleteEvent(id) {
   const s = readCalendar();
   if (!s.events[id]) return;
-  s.events[id] = { ...s.events[id], notes: "", deleted: true, updatedAt: new Date().toISOString() };
+  s.events[id] = { id, deleted: true, updatedAt: nextEdit(s.events[id].updatedAt) };
   if (!s.dirty.includes(id)) s.dirty.push(id);
   write(s);
   queueSync();
@@ -153,11 +153,11 @@ export function eventToNote(e) {
   return {
     id: e.id,
     notebook: CALENDAR_NOTEBOOK,
-    title: e.title,
+    title: e.deleted ? "" : e.title,
     body: e.deleted ? "" : JSON.stringify({ v: 1, type: e.type, date: e.date, time: e.time, notes: e.notes, done: e.done }),
     tags: [],
     favorite: false,
-    course: e.course || "",
+    course: e.deleted ? "" : e.course || "",
     deleted: !!e.deleted,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
@@ -166,7 +166,7 @@ export function eventToNote(e) {
 /** A backed-up note back into an event; null when it isn't one. */
 export function noteToEvent(n) {
   if (!n || n.notebook !== CALENDAR_NOTEBOOK || !String(n.id || "").startsWith("cal-")) return null;
-  if (n.deleted) return { id: n.id, title: n.title || "", deleted: true, updatedAt: n.updatedAt, createdAt: n.createdAt };
+  if (n.deleted) return { id: n.id, deleted: true, updatedAt: n.updatedAt };
   let d;
   try { d = JSON.parse(n.body || "{}"); } catch { return null; }
   const clean = cleanEvent({ ...d, id: n.id, title: n.title, course: n.course });
@@ -180,11 +180,11 @@ export function mergeRemoteEvents(local, remoteNotes) {
     const r = noteToEvent(n);
     if (!r) continue;
     const l = out.events[r.id];
-    if (!l || String(r.updatedAt) > String(l.updatedAt)) {
+    if (!l || editTime(r.updatedAt) > editTime(l.updatedAt)) {
       // Keep this device's sent-reminder marks when the date is unchanged.
       out.events[r.id] = { ...r, notified: l && l.date === r.date ? l.notified || {} : {} };
       out.dirty = out.dirty.filter((id) => id !== r.id);
-    } else if (String(l.updatedAt) > String(r.updatedAt) && !out.dirty.includes(r.id)) {
+    } else if (editTime(l.updatedAt) > editTime(r.updatedAt) && !out.dirty.includes(r.id)) {
       out.dirty.push(r.id);
     }
   }

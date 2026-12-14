@@ -55,8 +55,12 @@ test("fresh and repeated SQL installs keep backups private and delete only one s
         select public.ta_save('1111111111111111', p_marks => '[{"currentMark":81}]');
         select public.ta_save('2222222222222222', p_marks => '[{"currentMark":90}]');
         select public.ta_notes_save('1111111111111111', '[{"id":"note-1111","body":"study"}]', '[{"id":"math"}]');
-        select public.ta_notes_save('3333333333333333', '[{"id":"cal-3333","notebook":"ta-calendar"}]');
+        select public.ta_notes_save('3333333333333333', '[{"id":"cal-3333","notebook":"ta-calendar","deleted":true,"title":"private","tags":["unit"],"body":"details","course":"math"}]');
       `);
+      assert.equal(query(`
+        select count(*) from public.teachassist_notes where id = 'cal-3333' and deleted
+          and notebook = 'ta-calendar' and title = '' and body = '' and course = '' and tags = '[]'::jsonb;
+      `), "1");
       assert.equal(query(`
         set role service_role;
         select public.ta_load('1111111111111111')->'marks'->0->>'currentMark';

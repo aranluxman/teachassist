@@ -73,6 +73,14 @@ begin
   end if;
 
   for n in select * from jsonb_array_elements(coalesce(p_notes, '[]'::jsonb)) loop
+    -- Keep only enough data for other devices to recognize a deletion.
+    if coalesce((n->>'deleted')::boolean, false) then
+      n := jsonb_build_object(
+        'id', n->>'id', 'deleted', true, 'updatedAt', n->>'updatedAt',
+        'notebook', case when n->>'notebook' = 'ta-calendar' and n->>'id' like 'cal-%'
+                         then 'ta-calendar' else 'general' end
+      );
+    end if;
     if not exists (select 1 from public.teachassist_notes t where t.subject = p_subject and t.id = n->>'id')
        and (select count(*) from public.teachassist_notes t where t.subject = p_subject) >= 1000 then
       raise exception 'note limit reached';
@@ -81,7 +89,7 @@ begin
       (subject, id, notebook, title, body, tags, favorite, course, deleted, created_at, updated_at)
     values (
       p_subject, n->>'id', coalesce(n->>'notebook', 'general'), coalesce(n->>'title', ''),
-      case when coalesce((n->>'deleted')::boolean, false) then '' else coalesce(n->>'body', '') end,
+      coalesce(n->>'body', ''),
       coalesce(n->'tags', '[]'::jsonb), coalesce((n->>'favorite')::boolean, false),
       coalesce(n->>'course', ''), coalesce((n->>'deleted')::boolean, false),
       coalesce((n->>'createdAt')::timestamptz, now()), coalesce((n->>'updatedAt')::timestamptz, now())

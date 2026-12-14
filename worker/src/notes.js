@@ -26,12 +26,19 @@ const when = (v) => {
   return Number.isFinite(t) && t < Date.now() + 86400000 ? new Date(t).toISOString() : null;
 };
 
+// Only the ID, kind and deletion time are needed for other devices to drop it.
+function deletedNote(n, updatedAt) {
+  const notebook = n.notebook === "ta-calendar" && String(n.id).startsWith("cal-") ? "ta-calendar" : "general";
+  return { id: n.id, notebook, title: "", body: "", tags: [], favorite: false, course: "", deleted: true, createdAt: updatedAt, updatedAt };
+}
+
 /** One note as stored, or null when it isn't a valid note. */
 export function cleanNote(n) {
   if (!n || typeof n !== 'object' || !ID.test(n.id || '')) return null;
   if (typeof n.body === 'string' && n.body.length > MAX_BODY) return null;
   const updatedAt = when(n.updatedAt);
   if (!updatedAt) return null;
+  if (n.deleted === true) return deletedNote(n, updatedAt);
   const tags = Array.isArray(n.tags)
     ? [...new Set(n.tags.filter((t) => typeof t === 'string').map((t) => t.trim().slice(0, 30)).filter(Boolean))].slice(0, 20)
     : [];
@@ -39,11 +46,11 @@ export function cleanNote(n) {
     id: n.id,
     notebook: str(n.notebook, 64) || 'general',
     title: str(n.title, 200),
-    body: n.deleted ? '' : str(n.body, MAX_BODY),
+    body: str(n.body, MAX_BODY),
     tags,
     favorite: n.favorite === true,
     course: str(n.course, 40),
-    deleted: n.deleted === true,
+    deleted: false,
     createdAt: when(n.createdAt) || updatedAt,
     updatedAt,
   };
@@ -71,7 +78,7 @@ export async function handleNotes(request, env) {
       const res = await rpc(env, 'ta_notes_load', { p_subject: session.subject });
       if (!res.ok) return json({ error: 'Could not load your notes right now.' }, 502);
       const data = (await res.json()) || {};
-      return json({ notebooks: data.notebooks ?? null, notebooksAt: data.notebooksAt ?? null, notes: data.notes ?? [] });
+      return json({ notebooks: data.notebooks ?? null, notebooksAt: data.notebooksAt ?? null, notes: (data.notes ?? []).map((n) => n.deleted ? deletedNote(n, n.updatedAt) : n) });
     } catch {
       return json({ error: 'Could not load your notes right now.' }, 502);
     }

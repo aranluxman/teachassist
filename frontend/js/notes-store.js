@@ -8,7 +8,7 @@
 // Demo mode stays on the device.
 // ============================================================================
 
-import { readStudentData, writeStudentData } from "./student-store.js";
+import { readStudentData, writeStudentData, editTime, nextEdit } from "./student-store.js";
 import { request } from "./cloud-store.js";
 import { isDemo } from "./ta-client.js";
 
@@ -58,7 +58,7 @@ export function ensureNotebooks(courses) {
   const s = readNotes();
   if (Array.isArray(s.notebooks) && s.notebooks.length) return s.notebooks;
   s.notebooks = starterNotebooks(courses);
-  s.notebooksAt = new Date().toISOString();
+  s.notebooksAt = nextEdit(s.notebooksAt);
   s.notebooksDirty = true;
   write(s);
   queueSync();
@@ -68,7 +68,7 @@ export function ensureNotebooks(courses) {
 export function saveNotebooks(notebooks) {
   const s = readNotes();
   s.notebooks = notebooks;
-  s.notebooksAt = new Date().toISOString();
+  s.notebooksAt = nextEdit(s.notebooksAt);
   s.notebooksDirty = true;
   write(s);
   queueSync();
@@ -89,8 +89,8 @@ export const getNote = (id) => {
 /** Create or update a note (stamps updatedAt) and queue its backup. */
 export function saveNote(note) {
   const s = readNotes();
-  const now = new Date().toISOString();
   const prev = s.notes[note.id];
+  const now = nextEdit(prev?.updatedAt);
   const next = { tags: [], favorite: false, course: "", title: "", body: "", ...prev, ...note, deleted: false, createdAt: prev?.createdAt || note.createdAt || now, updatedAt: now };
   s.notes[note.id] = next;
   if (!s.dirty.includes(note.id)) s.dirty.push(note.id);
@@ -102,7 +102,7 @@ export function saveNote(note) {
 export function deleteNote(id) {
   const s = readNotes();
   if (!s.notes[id]) return;
-  s.notes[id] = { ...s.notes[id], body: "", deleted: true, updatedAt: new Date().toISOString() };
+  s.notes[id] = { id, body: "", deleted: true, updatedAt: nextEdit(s.notes[id].updatedAt) };
   if (!s.dirty.includes(id)) s.dirty.push(id);
   write(s);
   queueSync();
@@ -118,15 +118,15 @@ export function mergeRemote(local, remote) {
     // Calendar events share the backup (calendar-store.js); they aren't notes.
     if (!r?.id || (r.notebook === "ta-calendar" && String(r.id).startsWith("cal-"))) continue;
     const l = out.notes[r.id];
-    if (!l || String(r.updatedAt) > String(l.updatedAt)) {
-      out.notes[r.id] = r;
+    if (!l || editTime(r.updatedAt) > editTime(l.updatedAt)) {
+      out.notes[r.id] = r.deleted ? { id: r.id, body: "", deleted: true, updatedAt: r.updatedAt } : r;
       out.dirty = out.dirty.filter((id) => id !== r.id);
-    } else if (String(l.updatedAt) > String(r.updatedAt) && !out.dirty.includes(r.id)) {
+    } else if (editTime(l.updatedAt) > editTime(r.updatedAt) && !out.dirty.includes(r.id)) {
       out.dirty.push(r.id);
     }
   }
   const remoteBooks = Array.isArray(remote?.notebooks) && remote.notebooks.length ? remote.notebooks : null;
-  if (remoteBooks && (!out.notebooks || String(remote.notebooksAt || "") > String(out.notebooksAt || ""))) {
+  if (remoteBooks && (!out.notebooks || editTime(remote.notebooksAt) > editTime(out.notebooksAt))) {
     out.notebooks = remoteBooks;
     out.notebooksAt = remote.notebooksAt;
     out.notebooksDirty = false;

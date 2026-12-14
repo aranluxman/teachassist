@@ -1297,21 +1297,26 @@ var when = (v) => {
   const t = Date.parse(v);
   return Number.isFinite(t) && t < Date.now() + 864e5 ? new Date(t).toISOString() : null;
 };
+function deletedNote(n, updatedAt) {
+  const notebook = n.notebook === "ta-calendar" && String(n.id).startsWith("cal-") ? "ta-calendar" : "general";
+  return { id: n.id, notebook, title: "", body: "", tags: [], favorite: false, course: "", deleted: true, createdAt: updatedAt, updatedAt };
+}
 function cleanNote(n) {
   if (!n || typeof n !== "object" || !ID.test(n.id || "")) return null;
   if (typeof n.body === "string" && n.body.length > MAX_BODY2) return null;
   const updatedAt = when(n.updatedAt);
   if (!updatedAt) return null;
+  if (n.deleted === true) return deletedNote(n, updatedAt);
   const tags = Array.isArray(n.tags) ? [...new Set(n.tags.filter((t) => typeof t === "string").map((t) => t.trim().slice(0, 30)).filter(Boolean))].slice(0, 20) : [];
   return {
     id: n.id,
     notebook: str2(n.notebook, 64) || "general",
     title: str2(n.title, 200),
-    body: n.deleted ? "" : str2(n.body, MAX_BODY2),
+    body: str2(n.body, MAX_BODY2),
     tags,
     favorite: n.favorite === true,
     course: str2(n.course, 40),
-    deleted: n.deleted === true,
+    deleted: false,
     createdAt: when(n.createdAt) || updatedAt,
     updatedAt
   };
@@ -1335,7 +1340,7 @@ async function handleNotes(request, env) {
       const res = await rpc(env, "ta_notes_load", { p_subject: session.subject });
       if (!res.ok) return json3({ error: "Could not load your notes right now." }, 502);
       const data = await res.json() || {};
-      return json3({ notebooks: data.notebooks ?? null, notebooksAt: data.notebooksAt ?? null, notes: data.notes ?? [] });
+      return json3({ notebooks: data.notebooks ?? null, notebooksAt: data.notebooksAt ?? null, notes: (data.notes ?? []).map((n) => n.deleted ? deletedNote(n, n.updatedAt) : n) });
     } catch {
       return json3({ error: "Could not load your notes right now." }, 502);
     }

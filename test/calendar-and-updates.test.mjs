@@ -100,6 +100,7 @@ test("events save, sort soonest first, and delete as tombstones", async () => {
   deleteEvent(b.id);
   assert.equal(getEvent(b.id), null);
   assert.equal(readCalendar().events[b.id].deleted, true);
+  assert.doesNotMatch(JSON.stringify(readCalendar().events[b.id]), /Bio Test|2026-11-09/);
   assert.deepEqual(listEvents({ types: ["test"] }).map((e) => e.title), ["Math Test"]);
 });
 
@@ -108,6 +109,9 @@ test("events round-trip through the Notes backup and the newer edit wins", async
   const e = { id: "cal-abc12345", title: "Project Due", type: "project", date: "2026-11-27", time: "", course: "ENG", notes: "x", done: false, createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-02T00:00:00Z" };
   const note = eventToNote(e);
   assert.equal(note.notebook, CALENDAR_NOTEBOOK);
+  const deleted = eventToNote({ ...e, deleted: true });
+  assert.equal(noteToEvent(deleted).deleted, true);
+  assert.doesNotMatch(JSON.stringify(deleted), /Project Due|ENG|2026-11-27/);
   assert.equal(noteToEvent(note).date, "2026-11-27");
   assert.equal(noteToEvent({ ...note, id: "a-real-note-id" }), null, "a notebook named like the calendar is still notes");
   const local = { events: { [e.id]: { ...e, title: "Local newer", updatedAt: "2026-11-05T00:00:00Z" } }, dirty: [] };

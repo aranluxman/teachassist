@@ -23,3 +23,9 @@ export function forgetStudentData(studentNumber) {
     }
   }
 }
+
+/** Postgres and browser timestamps can represent the same instant differently. */
+export const editTime = (value) => Date.parse(value) || 0;
+export function nextEdit(previous) {
+  return new Date(Math.max(Date.now(), editTime(previous) + 1)).toISOString();
+}
