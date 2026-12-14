@@ -9,8 +9,8 @@
 // ============================================================================
 
 import { readStudentData, writeStudentData, editTime, nextEdit } from "./student-store.js";
-import { request } from "./cloud-store.js";
-import { isDemo } from "./ta-client.js";
+import { canSync, request } from "./cloud-store.js";
+import { loginScope } from "./ta-client.js";
 
 /** Folder colours for notebooks, in order (the mockup's set). */
 export const NOTEBOOK_COLOURS = ["#22c55e", "#3b82f6", "#a855f7", "#f97316", "#38bdf8", "#ec4899", "#64748b", "#eab308", "#14b8a6", "#ef4444"];
@@ -137,15 +137,20 @@ export function mergeRemote(local, remote) {
 // ── Background backup ──────────────────────────────────────────────────────
 let timer = null;
 let syncing = null;
+let syncingAccount = "";
 
 /** Back up soon (changes in a burst go together). */
 export function queueSync(delay = 1500) {
-  if (isDemo() || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
+  const account = loginScope();
+  if (!canSync(account)) return;
   clearTimeout(timer);
-  timer = setTimeout(() => void pushNotes(), delay);
+  timer = setTimeout(() => {
+    if (canSync(account)) void pushNotes(account).catch(() => { if (canSync(account)) queueSync(30000); });
+  }, delay);
 }
 
-async function pushNotes() {
+async function pushNotes(account) {
   const s = readNotes();
   if (!s.dirty.length && !s.notebooksDirty) return;
   emit({ state: "saving" });
@@ -158,7 +163,7 @@ async function pushNotes() {
     let size = 0;
     while (ids.length && batch.length < 50) {
       const n = s.notes[ids[0]];
-      const len = JSON.stringify(n || {}).length;
+      const len = new TextEncoder().encode(JSON.stringify(n || {})).byteLength;
       if (batch.length && size + len > 400000) break;
       ids.shift();
       if (n) { batch.push(n); size += len; }
@@ -166,7 +171,8 @@ async function pushNotes() {
     const body = { notes: batch };
     if (first && s.notebooksDirty) Object.assign(body, { notebooks: s.notebooks, notebooksAt: s.notebooksAt });
     first = false;
-    const res = await request("PUT", body, "/api/notes");
+    const res = await request("PUT", body, "/api/notes", account);
+    if (!canSync(account)) return;
     ok = !!res?.saved;
     if (ok) {
       const now = readNotes();
@@ -182,17 +188,21 @@ async function pushNotes() {
 
 /** Pull the cloud copy once, merge it, then push what's newer here. */
 export function syncNotes() {
-  if (isDemo()) return Promise.resolve(false);
-  if (syncing) return syncing;
+  const account = loginScope();
+  if (!canSync(account)) return Promise.resolve(false);
+  if (syncing && syncingAccount === account) return syncing;
+  syncingAccount = account;
   syncing = (async () => {
-    const remote = await request("GET", null, "/api/notes");
-    if (!remote) return false;
+    const remote = await request("GET", null, "/api/notes", account);
+    if (!remote || !canSync(account)) return false;
     const before = JSON.stringify(readNotes().notes);
     const merged = mergeRemote(readNotes(), remote);
     write(merged);
     if (merged.dirty.length || merged.notebooksDirty) queueSync(200);
     return JSON.stringify(merged.notes) !== before;
-  })().finally(() => { syncing = null; });
+  })().catch(() => false).finally(() => {
+    if (syncingAccount === account) syncing = null;
+  });
   return syncing;
 }
 

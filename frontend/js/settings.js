@@ -438,7 +438,7 @@ function accountCard() {
   account.querySelector("[data-delete-data]")?.addEventListener("click", async (e) => {
     const button = e.currentTarget;
     const note = account.querySelector(".delete-data-note");
-    if (!confirm("Delete your data? This permanently removes your cloud backup (saved marks, dreams, goals and name) and everything this app saved on this device, then signs you out. Your TeachAssist account isn't affected.")) return;
+    if (!confirm("Delete your data? This permanently removes your cloud backup (saved marks, notes, notebooks, calendar events, dreams, goals and name) and everything this app saved on this device, then signs you out. Your TeachAssist account isn't affected.")) return;
     const student = studentNumber();
     button.disabled = true;
     note.textContent = "Deleting…";

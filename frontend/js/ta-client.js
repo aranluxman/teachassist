@@ -361,6 +361,7 @@ export async function login(num, pass) {
   clearLegacyPasswords();
   const revision = ++authRevision;
   const scope = loginScope();
+  const loginId = crypto.randomUUID();
   const previous = isSharedDevice() ? null : readDeviceSignIn();
   const identity = protectionIdentity(previous);
   const result = await postMarks(username, { password: pass, quick: true });
@@ -377,7 +378,7 @@ export async function login(num, pass) {
     if (previous) localStorage.removeItem(LS.protected);
   }
   deviceStore().setItem(LS.num, username);
-  deviceStore().setItem(LS.login, crypto.randomUUID());
+  deviceStore().setItem(LS.login, loginId);
   sessionStorage.removeItem(LS.demo);
   localStorage.removeItem(LS.demo);
   if (!isSharedDevice()) localStorage.removeItem(LS.expired);
@@ -413,7 +414,7 @@ function acceptMarks({ courses, savedAt, token }, { refresh = false, useLastMark
   }
   savedCopyAt = savedAt;
   cache = useLastMarks ? withLastRealMarks(courses) : courses;
-  cacheAccount = `${workerUrl()}:${studentNumber()}`;
+  cacheAccount = loginScope();
   cachedAt = savedCopyAt || new Date().toISOString();
   if (!savedCopyAt) saveSnapshot(cache, { checked: refresh });
   keepLastMarks(cache);
@@ -436,7 +437,7 @@ export async function getCourses({ refresh = false } = {}) {
     return cache;
   }
   if (!isLoggedIn()) throw new Error("Not signed in.");
-  const account = `${workerUrl()}:${studentNumber()}`;
+  const account = loginScope();
   if (cache && cacheAccount === account && !refresh) return cache;
   // Opening a course while the Courses screen is still loading reuses that
   // request instead of signing in to TeachAssist a second time.
@@ -459,7 +460,7 @@ async function fetchCourses(account, refresh) {
   try {
     result = await postMarks(student, { cred });
   } catch (err) {
-    if (err.code === "TA_CRED_EXPIRED" && scope === loginScope() && !isDemo() && revision === authRevision && account === `${workerUrl()}:${studentNumber()}` &&
+    if (err.code === "TA_CRED_EXPIRED" && scope === loginScope() && !isDemo() && revision === authRevision && account === loginScope() &&
       (isSharedDevice() || identity === protectionIdentity(readDeviceSignIn()))) {
       if (record && protectionIdentity(activeDeviceSignIn()) === protectionIdentity(record)) lockDeviceSignIn();
       else if (!record) signOut();
@@ -498,7 +499,7 @@ function withLastRealMarks(courses) {
 
 /** True once this page load has live marks for the signed-in student. */
 export function hasLiveCourses() {
-  return isDemo() || (isLoggedIn() && !!cache && cacheAccount === `${workerUrl()}:${studentNumber()}`);
+  return isDemo() || (isLoggedIn() && !!cache && cacheAccount === loginScope());
 }
 
 // ---- last saved marks (shown instantly while TeachAssist loads) -------------
@@ -539,8 +540,19 @@ export function requireLogin() {
   const tokenKey = `ta-session:${workerUrl()}:${studentNumber()}`;
   // localStorage is shared between tabs. Stop displaying the previous
   // student's page as soon as another tab signs out or changes accounts.
-  const recheck = () => {
-    if (scope === loginScope() && isLoggedIn()) return;
+  let leaving = false;
+  const recheck = (event) => {
+    if (leaving) return;
+    if (event.type === "storage") {
+      // Tab-only logins don't share the persistent device credentials.
+      if (isSharedDevice() || (isDemo() && sessionStorage.getItem(LS.demo) === "1")) return;
+      if (event.key != null && ![LS.num, LS.cred, LS.protected, LS.demo, LS.login, "ta_app_lock"].includes(event.key)) return;
+    }
+    const protectionChanged = (event.key === LS.protected &&
+      protectionIdentity(readDeviceSignIn(event.oldValue)) !== protectionIdentity(readDeviceSignIn(event.newValue))) ||
+      event.key === "ta_app_lock";
+    if (!protectionChanged && scope === loginScope() && isLoggedIn()) return;
+    leaving = true;
     document.documentElement.style.visibility = "hidden";
     authRevision++;
     cache = inflight = null;
@@ -663,23 +675,3 @@ export function updatesBetween(prev, cur, codes = null) {
   return [...out, ...courseRows];
 }
 
-// A sign-out/account switch in another tab must clear that tab's rendered marks too.
-if (typeof window !== 'undefined') {
-  window.addEventListener('storage', event => {
-    // A refresh swaps in a new sealed box; only react when the account changes
-    // or this device is signed out.
-    const signedOut = [LS.pass, LS.cred].includes(event.key) && !isLoggedIn();
-    const protectionChanged = event.key === LS.protected && !isSharedDevice() && !isDemo() &&
-      protectionIdentity(readDeviceSignIn(event.oldValue)) !== protectionIdentity(readDeviceSignIn(event.newValue));
-    if (protectionChanged) {
-      sessionStorage.removeItem(LS.unlocked);
-      sessionStorage.removeItem(`ta-session:${workerUrl()}:${studentNumber()}`);
-    }
-    if ([LS.num, LS.demo, LS.url].includes(event.key) || signedOut || protectionChanged || event.key === null) {
-      authRevision++;
-      cache = null;
-      cachedAt = null;
-      window.location.replace('index.html');
-    }
-  });
-}

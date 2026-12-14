@@ -10,8 +10,8 @@
 // ============================================================================
 
 import { readStudentData, writeStudentData, editTime, nextEdit } from "./student-store.js";
-import { request } from "./cloud-store.js";
-import { isDemo } from "./ta-client.js";
+import { canSync, request } from "./cloud-store.js";
+import { loginScope } from "./ta-client.js";
 
 /** The notebook id calendar events use in the Notes backup. Notes ignores it. */
 export const CALENDAR_NOTEBOOK = "ta-calendar";
@@ -193,20 +193,26 @@ export function mergeRemoteEvents(local, remoteNotes) {
 
 let timer = null;
 let syncing = null;
+let syncingAccount = "";
 export function queueSync(delay = 1500) {
-  if (isDemo() || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
+  const account = loginScope();
+  if (!canSync(account)) return;
   clearTimeout(timer);
-  timer = setTimeout(() => void pushEvents(), delay);
+  timer = setTimeout(() => {
+    if (canSync(account)) void pushEvents(account).catch(() => { if (canSync(account)) queueSync(30000); });
+  }, delay);
 }
 
-async function pushEvents() {
+async function pushEvents(account) {
   const s = readCalendar();
   const ids = [...s.dirty];
   let ok = true;
   while (ids.length && ok) {
     const batch = ids.splice(0, 50).map((id) => s.events[id]).filter(Boolean);
     if (!batch.length) continue;
-    const res = await request("PUT", { notes: batch.map(eventToNote) }, "/api/notes");
+    const res = await request("PUT", { notes: batch.map(eventToNote) }, "/api/notes", account);
+    if (!canSync(account)) return;
     ok = !!res?.saved;
     if (ok) {
       const now = readCalendar();
@@ -219,11 +225,13 @@ async function pushEvents() {
 
 /** Pull the cloud copy once, merge it, then push what's newer here. Resolves true when events changed. */
 export function syncCalendar() {
-  if (isDemo()) return Promise.resolve(false);
-  if (syncing) return syncing;
+  const account = loginScope();
+  if (!canSync(account)) return Promise.resolve(false);
+  if (syncing && syncingAccount === account) return syncing;
+  syncingAccount = account;
   syncing = (async () => {
-    const remote = await request("GET", null, "/api/notes");
-    if (!remote) return false;
+    const remote = await request("GET", null, "/api/notes", account);
+    if (!remote || !canSync(account)) return false;
     const before = JSON.stringify(readCalendar().events);
     const merged = mergeRemoteEvents(readCalendar(), remote.notes);
     write(merged);
@@ -231,7 +239,9 @@ export function syncCalendar() {
     const changed = JSON.stringify(merged.events) !== before;
     if (changed) emit();
     return changed;
-  })().catch(() => false).finally(() => { syncing = null; });
+  })().catch(() => false).finally(() => {
+    if (syncingAccount === account) syncing = null;
+  });
   return syncing;
 }
 

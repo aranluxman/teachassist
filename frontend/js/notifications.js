@@ -1,5 +1,5 @@
 import { readStudentData, writeStudentData } from './student-store.js';
-import { getCourses, isDemo, isLoggedIn } from './ta-client.js';
+import { getCourses, isDemo, isLoggedIn, loginScope } from './ta-client.js';
 import { marksHidden } from './motion.js';
 
 import { preferences } from './personalization.js';
@@ -48,14 +48,16 @@ export function inQuietHours(prefs, date = new Date()) {
   return from < to ? now >= from && now < to : now >= from || now < to;
 }
 
-export async function notify(title, body) {
+export async function notify(title, body, deviceBody = body) {
+  const account = loginScope();
   window.dispatchEvent(new CustomEvent('ta:notice', { detail: { title, body } }));
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   if (inQuietHours(notificationPreferences())) return; // the in-app notice above still shows
   try {
     const registration = await navigator.serviceWorker?.getRegistration();
-    if (registration) await registration.showNotification(title, { body, icon: 'icons/icon-192.png', tag: 'teachassist' });
-    else new Notification(title, { body, tag: 'teachassist' });
+    if (account !== loginScope() || !isLoggedIn()) return;
+    if (registration) await registration.showNotification(title, { body: deviceBody, icon: 'icons/icon-192.png', tag: 'teachassist' });
+    else new Notification(title, { body: deviceBody, tag: 'teachassist' });
   } catch { /* The in-page notice remains available on unsupported browsers. */ }
 }
 /** Calendar: 1 week / 3 days / 1 day before a test or due date (calendar-store.js). */
@@ -66,7 +68,8 @@ export function checkCalendarReminders(now = new Date()) {
     const when = days === 0 ? 'is today' : days === 1 ? 'is tomorrow' : `is in ${days} days`;
     const date = new Date(event.date + 'T00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
     const body = `${event.title} ${when} (${date}).`;
-    if (settings.push) void notify('Calendar reminder', body);
+    const privateAlert = notificationPreferences().private || marksHidden();
+    if (settings.push) void notify('Calendar reminder', body, privateAlert ? 'Open TeachAssist to check your calendar.' : body);
     else window.dispatchEvent(new CustomEvent('ta:notice', { detail: { title: 'Calendar reminder', body } }));
   }
 }
