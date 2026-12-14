@@ -41,3 +41,9 @@ test("no marks means no GPA; missing marks are ignored", () => {
   assert.equal(gpaFor(null), null);
   assert.equal(computeGpa([null, 98]).gpa, 4.33);
 });
+
+test("invalid marks neither crash the band lookup nor distort the class average", () => {
+  for (const n of [-1, -0.1, 101, Infinity, "89"]) assert.equal(gpaFor(n), null);
+  assert.deepEqual(computeGpa([80, -2, 110, null]), computeGpa([80]));
+  assert.equal(computeGpa({}), null);
+});

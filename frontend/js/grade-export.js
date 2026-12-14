@@ -18,7 +18,7 @@ export function csvCell(value) {
   if (value == null) return "";
   if (typeof value === "number") return isFinite(value) ? String(value) : "";
   let text = String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  if (/^(?:[\t\r\n]|\s*[=+\-@])/u.test(text)) text = `'${text}`;
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
@@ -66,8 +66,8 @@ export async function deliverGrades(courses, kind) {
   const name = exportFileName(kind);
   // The byte-order mark makes Excel read accents (e.g. Français) correctly.
   const blob = new Blob(["﻿", gradesCsv(courses, kind)], { type: "text/csv;charset=utf-8" });
-  const touch = matchMedia?.("(pointer: coarse)").matches;
-  if (touch && typeof File === "function" && navigator.canShare) {
+  const touch = globalThis.matchMedia?.("(pointer: coarse)")?.matches;
+  if (touch && typeof File === "function" && navigator.canShare && navigator.share) {
     const file = new File([blob], name, { type: "text/csv" });
     if (navigator.canShare({ files: [file] })) {
       try {

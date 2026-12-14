@@ -44,6 +44,10 @@ test("hash routes map to screens and survive bad input", () => {
   assert.deepEqual(parseRoute("#guidance/map"), { screen: "guidance", arg: "map" });
   assert.deepEqual(parseRoute("#guidance/volunteer"), { screen: "guidance", arg: "volunteer" });
   assert.deepEqual(parseRoute("#guidance/nope"), { screen: "guidance", arg: "" });
+  for (const hash of ["#course/50%", "#settings/%ED%A0%80", "#guidance/%E0%A4"]) {
+    assert.deepEqual(parseRoute(hash), { screen: "courses", arg: "" });
+  }
+  assert.deepEqual(parseRoute(routeHash("course", "MTH1W1-02")), { screen: "course", arg: "MTH1W1-02" });
   assert.deepEqual(parseRoute("#course"), { screen: "courses", arg: "" });
   assert.deepEqual(parseRoute(""), { screen: "courses", arg: "" });
   assert.deepEqual(parseRoute("#settings/extra"), { screen: "settings", arg: "" });

@@ -47,6 +47,9 @@ test('detailed export: one row per strand, with score and weight', () => {
 test('spreadsheet formulas in text are defused', () => {
   assert.equal(csvCell('=SUM(A1)'), "'=SUM(A1)");
   assert.equal(csvCell('@cmd'), "'@cmd");
+  assert.equal(csvCell('  =SUM(A1)'), "'  =SUM(A1)");
+  assert.equal(csvCell('\n+1'), "\"'\n+1\"");
+  assert.equal(csvCell('  A-'), '  A-');
   assert.equal(csvCell(-5), '-5', 'real numbers are left alone');
   assert.match(gradesCsv(courses, 'simple'), /"'=HYPERLINK\(""x""\)"/);
 });

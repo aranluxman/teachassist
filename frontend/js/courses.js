@@ -296,32 +296,46 @@ export async function renderCourses(container, { refresh = false, saved = null }
     });
     return html.replace('class="g-header"', 'class="g-header g-header-wide"');
   };
-  if (!refresh || !container.querySelector(".g-header")) {
-    container.innerHTML = `${header("Loading your marks…")}<div class="g-list">${skeletonCards(5)}</div>`;
+  const statusEl = refresh && container.querySelector(".g-header-title .g-status");
+  if (statusEl) {
+    statusEl.textContent = "Refreshing…";
   } else {
-    container.querySelector(".g-header-title p").textContent = "Refreshing…";
+    container.innerHTML = `${header("Loading your marks…")}<div class="g-list">${skeletonCards(5)}</div>`;
   }
 
   let courses = saved?.courses;
+  const load = saved ? container.dataset.load : (container.dataset.load = String(++loads));
+  const current = () => container.isConnected && container.dataset.load === load;
   if (!saved) try {
-    const load = (container.dataset.load = String(++loads));
     const live = getCourses({ refresh });
     if (!refresh && !hasLiveCourses()) {
-      live.catch(() => {}); // a failure is handled once the saved copy is up
-      const copy = await getSavedCourses();
-      const current = () => container.isConnected && container.dataset.load === load;
-      if (copy && !hasLiveCourses() && current()) {
+      // A slow backup must never hold up a successful live refresh.
+      const backup = getSavedCourses();
+      const copy = await Promise.race([backup, live.then(() => null, () => backup)]);
+      if (!current()) return;
+      if (copy && !hasLiveCourses()) {
         const when = copy.savedAt ? relativeUpdated(copy.savedAt).replace(/^Updated\s*/i, "") : "";
         renderCourses(container, { saved: { courses: copy.courses, status: copy.courses.some((c) => c.evaluationsPending) ? "Loading assignments…" : `${when ? `Saved ${when}` : "Saved marks"}…` } });
         live.then(
           () => current() && renderCourses(container),
-          () => current() && renderCourses(container, { saved: { courses: copy.courses.map(withoutPending), status: "Saved · tap to retry" } }),
+          () => current() && renderCourses(container, { saved: { courses: copy.courses.map(withoutPending), status: "Saved · refresh failed" } }),
         );
         return;
       }
     }
     courses = await live;
+    if (!current()) return;
   } catch (err) {
+    if (!current()) return;
+    if (statusEl) {
+      // Keep the last readable cards and controls available after a failed refresh.
+      statusEl.textContent = "Refresh failed · showing saved marks";
+      if (statusEl.matches("button")) statusEl.setAttribute("aria-label", "Refresh failed. Retry loading marks");
+      const button = container.querySelector("[data-refresh]");
+      button?.classList.remove("is-spinning");
+      button?.removeAttribute("aria-busy");
+      return false;
+    }
     container.innerHTML = header("Couldn't refresh");
     container.appendChild(
       el(`<div class="empty centered"><div class="empty-title">Couldn't load your marks</div>${escapeHtml(err.message || "Please try again.")}</div>`),
@@ -373,8 +387,8 @@ export async function renderCourses(container, { refresh = false, saved = null }
     if (btn.classList.contains("is-spinning")) return;
     btn.classList.add("is-spinning");
     btn.setAttribute("aria-busy", "true");
-    await renderCourses(container, { refresh: true });
-    haptic("success");
+    const updated = await renderCourses(container, { refresh: true });
+    haptic(updated === false ? "warning" : "success");
   });
   container.appendChild(top);
   const hello = greeting();

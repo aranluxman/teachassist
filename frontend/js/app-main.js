@@ -52,33 +52,43 @@ function showScreen(name) {
   if (tabbed) moveTabIndicator(tabbar.querySelector("button.active"));
   window.scrollTo(0, 0);
   enterScreen(screens[name], direction);
-  const heading = screens[name].querySelector("h1");
-  if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+  // The screen's previous heading is about to be replaced. Focus the stable
+  // landmark instead so keyboard navigation continues inside the chosen view.
+  screens[name].tabIndex = -1;
+  screens[name].focus({ preventScroll: true });
 }
 
 // Every screen has an address (#courses, #course/MTH1W1, #guidance/map…),
 // so refresh, Back and bookmarks land where you were. AppNav only
 // changes the hash; the hashchange handler does the rendering.
 let pendingCourse = null;
+let navigation = 0;
+const courseRoute = (course) => String(course.code || "").trim().toUpperCase() || courseLabel(course);
 /** Opened before its assignments arrived: redraw it once they do (or can't). */
-async function fillInWhenLoaded(course, arg) {
+async function fillInWhenLoaded(course, arg, visit) {
   const full = await getCourses().then(
     (all) => all.find((c) => c.code === course.code) || withoutPending(course),
     () => withoutPending(course),
   );
   const here = parseRoute(location.hash);
-  if (currentScreen === "detail" && here.screen === "course" && here.arg === arg) openCourseDetail(screens.detail, full);
+  if (visit === navigation && currentScreen === "detail" && here.screen === "course" && here.arg === arg) openCourseDetail(screens.detail, full);
 }
 async function render({ screen, arg }) {
+  const visit = ++navigation;
+  const selected = pendingCourse;
+  pendingCourse = null;
   if (screen === "course") {
-    let course = pendingCourse && courseLabel(pendingCourse) === arg.toUpperCase() ? pendingCourse : null;
+    const code = arg.toUpperCase();
+    let course = selected && courseRoute(selected) === code ? selected : null;
     if (!course) {
       const courses = await getCourses().catch(() => []);
-      course = courses.find((c) => courseLabel(c) === arg.toUpperCase());
+      if (visit !== navigation || appLocked()) return;
+      // Preserve section numbers in new links and still accept older short codes.
+      course = courses.find((c) => courseRoute(c) === code) || courses.find((c) => courseLabel(c) === code);
     }
     if (!course) { go("courses", "", { replace: true }); return render({ screen: "courses" }); }
     showScreen("detail");
-    if (course.evaluationsPending) fillInWhenLoaded(course, arg);
+    if (course.evaluationsPending) fillInWhenLoaded(course, arg, visit);
     return openCourseDetail(screens.detail, course);
   }
   showScreen(screen);
@@ -107,7 +117,7 @@ window.AppNav = {
   toDreams: () => navigate("dreams"),
   // toSettings("notifications") opens that Settings page (#settings/notifications).
   toSettings: (view = "") => navigate("settings", typeof view === "string" ? view : ""),
-  toDetail: (course) => { pendingCourse = course; return navigate("course", courseLabel(course)); },
+  toDetail: (course) => { pendingCourse = course; return navigate("course", courseRoute(course)); },
 };
 
 tabbar.addEventListener("click", (e) => {
