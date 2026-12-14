@@ -35,6 +35,7 @@ import {
   markKind,
   getUpdates,
   getSnapshots,
+  snapshotAverage,
   lastSyncedAt,
   showingSavedCopy,
   isDemo,
@@ -54,6 +55,15 @@ function relativeUpdated(iso) {
   if (hr < 24) return `Updated ${hr}h ago`;
   const d = Math.floor(hr / 24);
   return d === 1 ? "Updated yesterday" : `Updated ${d} days ago`;
+}
+
+/** A successful check can still leave some older marks in the average. */
+export function dashboardStatus(courses, at, savedCopy = false) {
+  const updated = relativeUpdated(at);
+  if (savedCopy) return at ? updated.replace(/^Updated/, "Last saved") : "Last saved marks";
+  const count = courses.filter((c) => c.saved && displayMark(c) != null).length;
+  if (!count) return updated;
+  return updated.replace(/^Updated/, "Checked") + ` · ${count} saved mark${count === 1 ? "" : "s"}`;
 }
 
 // ───────────────────────────── UI helpers ──────────────────────────────────
@@ -353,14 +363,14 @@ export async function renderCourses(container, { refresh = false, saved = null }
   const shownCodes = new Set(courses.map((c) => c.code));
 
   const overall = overallAverage(courses);
-  const updates = getUpdates();
+  const updates = getUpdates(shownCodes);
   const changes = updates.filter((u) => !u.overall && shownCodes.has(u.label));
 
   container.innerHTML = "";
 
   // ── Header: schedule · TeachAssist / Updated… (tap to refresh) · updates ──
   const top = el(header("", changes.length > 0));
-  const status = saved ? saved.status : isDemo() ? "Demo data" : showingSavedCopy() ? `Last saved marks · ${relativeUpdated(lastSyncedAt()).replace(/^Updated\s*/i, "")}` : relativeUpdated(lastSyncedAt());
+  const status = saved ? saved.status : isDemo() ? "Demo data" : dashboardStatus(courses, lastSyncedAt(), showingSavedCopy());
   const sub = top.querySelector(".g-header-title");
   // One refresh control: with the ↻ button on, the status is just a label;
   // with it off, the status pill itself refreshes.
@@ -406,7 +416,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
         ${arcGauge(overall, { id: "overall" })}
         <div class="g-gauge-center">
           <div class="g-hero-num private-mark">${pct(overall)}</div>
-          ${delta != null && Math.abs(delta) >= 0.05 ? `<div class="g-delta ${delta >= 0 ? "up" : "down"} delta-pill">${delta >= 0 ? "↑" : "↓"} ${pct(Math.abs(delta))}</div>` : ""}
+          ${!marksHidden() && delta != null && Math.abs(delta) >= 0.05 ? `<div class="g-delta ${delta >= 0 ? "up" : "down"} delta-pill">${delta >= 0 ? "↑" : "↓"} ${pct(Math.abs(delta))}</div>` : ""}
         </div>
       </div>
       <p class="g-caption">Overall Average</p>
@@ -445,12 +455,16 @@ export async function renderCourses(container, { refresh = false, saved = null }
     const label = courseLabel(c);
     const title = courseTitle(c);
     const teacher = teacherFor(c).name;
+    const kind = markKind(c);
+    const source = c.evaluationsPending && big == null ? "Loading…"
+      : big == null ? "" : c.saved || showingSavedCopy() ? "Last saved mark"
+      : kind === "estimate" ? "Estimated" : kind === "midterm" ? "Midterm" : "";
     const row = el(`
-      <button type="button" class="g-row course-card" style="--tint:${subjectStyle(c.code || label).from}" aria-label="${escapeHtml(title)}, ${escapeHtml(label)}, ${big == null ? "no mark" : fmtPercent(big)}">
+      <button type="button" class="g-row course-card" style="--tint:${subjectStyle(c.code || label).from}" aria-label="${escapeHtml(title)}, ${escapeHtml(label)}, ${big == null ? "no mark" : fmtPercent(big)}${source ? `, ${source}` : ""}">
         ${subjectBadge(c.code || label)}
         <span class="g-row-main">
           <b>${escapeHtml(title)}</b>
-          <small>${escapeHtml([label, teacher, c.evaluationsPending && big == null ? "Loading…" : c.saved ? "Last saved mark" : markKind(c) === "estimate" ? "Estimated" : ""].filter(Boolean).join(" · "))}</small>
+          <small>${escapeHtml([label, source, teacher].filter(Boolean).join(" · "))}</small>
         </span>
         <span class="g-row-value cc-mark">${pct(big)}</span>
         <span class="g-chev">${GLYPHS.chevron}</span>
@@ -559,11 +573,10 @@ function trendPage(codes) {
   const page = el(`<section class="g-page g-hero" aria-label="Overall average over time"></section>`);
   const rows = getSnapshots()
     .map((s) => {
-      const marks = codes.map((code) => s.marks[code]).filter(Number.isFinite);
       const date = Date.parse(s.date);
       return {
         date,
-        value: marks.length ? marks.reduce((a, b) => a + b, 0) / marks.length : null,
+        value: snapshotAverage(s, codes),
         label: Number.isFinite(date) ? new Date(date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "",
       };
     })

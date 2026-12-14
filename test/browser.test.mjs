@@ -137,6 +137,16 @@ for (const [binary, options] of [
       await click("[data-refresh]");
       await waitFor(() => execute("return document.querySelector('.g-status')?.textContent.includes('failed')"), "failed refresh");
       assert.match(await execute("return document.querySelector('.course-card').innerText"), /86\.0/);
+      for (const width of [320, 390, 1024, 375]) {
+        await execute("frameElement.width = arguments[0]", width);
+        await waitFor(() => execute("return innerWidth === arguments[0]", width), "viewport resize");
+        const issues = await execute(`
+          const status = document.querySelector(".g-status");
+          const title = document.querySelector(".g-header-title h1");
+          return [document.documentElement, title, status].map(el => el.scrollWidth - el.clientWidth);
+        `);
+        assert.ok(issues.every(diff => diff <= 1), "Dashboard clipping at " + width + "px: " + issues);
+      }
       api.offline = false;
       await click("[data-refresh]");
       await waitFor(() => execute("return document.querySelector('.g-status')?.textContent.includes('Updated')"), "refresh recovery");

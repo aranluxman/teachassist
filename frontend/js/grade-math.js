@@ -9,7 +9,10 @@ export function requiredGrade(current, target, remaining) {
   percent(remaining, "Remaining weight");
   if (remaining === 0)
     throw new Error("Remaining weight must be greater than zero.");
-  return (target - current * (1 - remaining / 100)) / (remaining / 100);
+  // Avoid classifying a reachable 100% as impossible due to rounding.
+  const needed = (100 * target - current * (100 - remaining)) / remaining;
+  if (Math.abs(needed) < 1e-9) return 0;
+  return Math.abs(100 - needed) < 1e-9 ? 100 : needed;
 }
 export function projectedGrade(current, score, remaining) {
   percent(current, "Current grade");
@@ -46,14 +49,16 @@ export function calculatePlan(p) {
     const v = requiredGrade(p.current, p.target, p.remaining);
     return {
       value: v,
-      text: `You need ${f(v)}% on the remaining work.\n(${p.target} − ${p.current} × ${f(1 - p.remaining / 100)}) ÷ ${f(p.remaining / 100)} = ${f(v)}%\n${v > 100 ? "This target is not reachable with a maximum score of 100%." : v < 0 ? "Your target is already secured under these weights, even with 0% on the remaining work." : "Assumes your current mark represents all completed work and the remaining weight is accurate."}`,
+      text: v <= 0
+        ? "Your target is already secured under these weights, even with 0% on the remaining work."
+        : `You need ${f(v)}% on the remaining work.\n(100 × ${p.target} − ${p.current} × (100 − ${p.remaining})) ÷ ${p.remaining} = ${f(v)}%\n${v > 100 ? "This target is not reachable with a maximum score of 100%." : "Assumes your current mark represents all completed work and the remaining weight is accurate."}`,
     };
   }
   if (p.kind === "projected") {
     const v = projectedGrade(p.current, p.score, p.remaining);
     return {
       value: v,
-      text: `Your projected final grade is ${f(v)}%.\n${p.current} × ${f(1 - p.remaining / 100)} + ${p.score} × ${f(p.remaining / 100)} = ${f(v)}%\nAssumes the supplied weights describe your final grade.`,
+      text: `Your projected final grade is ${f(v)}%.\n(${p.current} × (100 − ${p.remaining}) + ${p.score} × ${p.remaining}) ÷ 100 = ${f(v)}%\nAssumes the supplied weights describe your final grade.`,
     };
   }
   if (p.kind === "average") {

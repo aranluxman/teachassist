@@ -245,13 +245,28 @@ const hasAssignments = (c) => Array.isArray(c?.evaluations) && c.evaluations.som
  */
 export function estimatedMark(c) {
   const evals = Array.isArray(c?.evaluations) ? c.evaluations : [];
+  // The summary fallback has one row per category, with the actual
+  // category weight. A zero in that table can be an unposted final.
+  // Keep genuine zero scores on individual assignments in the calculation.
+  const summary = evals.length && evals.every((e) =>
+    e?.category && !e.strands?.length && (e.summary === true || e.name === e.category));
+  if (summary) {
+    let sum = 0, total = 0;
+    for (const row of evals) {
+      if (realMark(row.percent) == null) continue;
+      const weight = Number.isFinite(row.weight) && row.weight >= 0 ? row.weight : 1;
+      sum += row.percent * weight;
+      total += weight;
+    }
+    return total ? Math.round((sum / total) * 10) / 10 : null;
+  }
   const groups = new Map();
   for (const e of evals) {
     const parts = Array.isArray(e?.strands) && e.strands.length ? e.strands : [e];
     for (const p of parts) {
       if (typeof p?.percent !== "number" || !Number.isFinite(p.percent)) continue;
       const key = String(p.category || "Other");
-      const w = typeof p.weight === "number" && p.weight >= 0 ? p.weight : 1;
+      const w = Number.isFinite(p.weight) && p.weight >= 0 ? p.weight : 1;
       const g = groups.get(key) || { sum: 0, w: 0, plain: 0, n: 0 };
       g.sum += p.percent * w; g.w += w; g.plain += p.percent; g.n += 1;
       groups.set(key, g);
@@ -270,7 +285,7 @@ export function markKind(c) {
   if (realMark(c?.currentMark) != null) return "current";
   if (hasAssignments(c) && realMark(estimatedMark(c)) != null) return "estimate";
   if (realMark(c?.midterm) != null) return "midterm";
-  if (estimatedMark(c) != null) return "estimate";
+  if (realMark(estimatedMark(c)) != null) return "estimate";
   return "";
 }
 /** Simple average of every course's display mark. */
@@ -612,17 +627,29 @@ function saveSnapshot(courses, { checked = false } = {}) {
  * reasons: what was added / removed / re-marked, and which way it pulled
  * (see history.js). The overall row lists the courses that moved it.
  */
-export function getUpdates() {
+export function getUpdates(codes) {
   const snaps = getSnapshots();
   if (snaps.length < 2) return [];
-  return updatesBetween(snaps[snaps.length - 2], snaps[snaps.length - 1]);
+  return updatesBetween(snaps[snaps.length - 2], snaps[snaps.length - 1], codes);
 }
-export function updatesBetween(prev, cur) {
+
+/** Use the same courses for the gauge, the chart and the recent change. */
+export function snapshotAverage(snapshot, codes) {
+  const values = [...codes].map((code) => snapshot.marks?.[code]).filter(Number.isFinite);
+  return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+}
+
+export function updatesBetween(prev, cur, codes = null) {
+  if (codes) {
+    prev = { ...prev, overall: snapshotAverage(prev, codes) };
+    cur = { ...cur, overall: snapshotAverage(cur, codes) };
+  }
   const out = [];
   const changed = (a, b) => a != null && b != null && Math.abs(b - a) >= 0.05;
   const courseRows = [];
-  for (const code of Object.keys(cur.marks)) {
-    const from = prev.marks[code], to = cur.marks[code];
+  for (const code of Object.keys(cur.marks || {})) {
+    if (codes && !codes.has(code)) continue;
+    const from = prev.marks?.[code], to = cur.marks[code];
     const diff = diffItems(prev.items?.[code], cur.items?.[code]);
     const reasons = (diff || []).map((r) => ({ ...r, pull: reasonPull(r, from) }));
     if (changed(from, to) || (reasons.length && from != null && to != null)) {

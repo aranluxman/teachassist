@@ -1,6 +1,36 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { renderCourses } from "../frontend/js/courses.js";
+import { dashboardStatus, renderCourses } from "../frontend/js/courses.js";
+import { updatesBetween } from "../frontend/js/ta-client.js";
+import { evaluationImpact } from "../frontend/js/course-detail.js";
+
+test("a successful check distinguishes saved marks from freshly posted marks", () => {
+  const at = new Date().toISOString();
+  const rows = [{ currentMark: 80 }, { currentMark: 91, saved: true }];
+  assert.equal(dashboardStatus(rows, at), "Checked just now · 1 saved mark");
+  assert.equal(dashboardStatus(rows, at, true), "Last saved just now");
+  assert.equal(dashboardStatus(rows, null, true), "Last saved marks");
+  assert.equal(dashboardStatus(rows.slice(0, 1), at), "Updated just now");
+});
+
+test("the dashboard delta follows the same term filter as the displayed average", () => {
+  const before = { overall: 80, marks: { active: 75, old: 85 } };
+  const after = { overall: 75, marks: { active: 80, old: 70 } };
+  const updates = updatesBetween(before, after, new Set(["active"]));
+  assert.deepEqual(updates.map(({ label, from, to }) => [label, from, to]),
+    [["Overall Average", 75, 80], ["active", 75, 80]]);
+  assert.deepEqual(updates[0].courses.map(c => c.code), ["active"]);
+  assert.deepEqual(updatesBetween(before, after, new Set()), []);
+});
+
+test("a first weighted task has no earlier weighted average to compare against", () => {
+  const task = { percent: 90, weight: 2 };
+  const practice = { percent: 70, weight: 0 };
+  assert.equal(evaluationImpact(task, [practice, task]), null);
+  assert.equal(evaluationImpact(practice, [practice, task]), 0);
+  assert.equal(evaluationImpact(task, [task, { percent: 60, weight: 1 }]), 20);
+});
+
 
 test("both refresh controls reach the server and keep saved cards on a network failure", async (t) => {
   const original = globalThis.fetch;

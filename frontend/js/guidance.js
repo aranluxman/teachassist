@@ -8,6 +8,7 @@
 
 import { teacherSearch, examCalculator, profilePhoto, profileSchool } from "./profile.js";
 import { preferences } from "./personalization.js";
+import { splitByTerm } from "./term.js";
 import { openSchedule } from "./schedule.js";
 import { el, escapeHtml, courseLabel } from "./courses.js";
 import { iconTile, GLYPHS } from "./ui-kit.js";
@@ -270,9 +271,10 @@ function gpaCard() {
 
 function fillGpa(card, courses) {
   card.removeAttribute("aria-busy");
-  const rows = (courses || [])
+  const visible = preferences().currentTermOnly ? splitByTerm(courses || []).current : courses || [];
+  const rows = visible
     .map((c) => ({ code: courseLabel(c), mark: displayMark(c) }))
-    .filter((r) => r.mark != null);
+    .filter((r) => gpaFor(r.mark) != null);
   const g = computeGpa(rows.map((r) => r.mark));
   const value = card.querySelector(".gh-gpa-value b");
   const sub = card.querySelector(".gh-gpa-sub");

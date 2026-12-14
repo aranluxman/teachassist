@@ -16,7 +16,7 @@ const ACTIONS = [
 function profile() { return readStudentData('profile', { school: '', photo: '', background: '' }); }
 function photoElement(src) {
   // Only small, locally uploaded raster images can be used as profile media.
-  return typeof src === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(src) && src.length < 1100000 ? src : '';
+  return typeof src === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(src) && src.length < 1100000 ? src : '';
 }
 /** Decode any photo the browser can read (a full-size phone photo is fine). */
 function decodeImage(file) {
@@ -131,7 +131,11 @@ export function examCalculator() {
     try {
       const required = form.elements.mode.value === 'required';
       const value = (required ? requiredGrade : projectedGrade)(+form.elements.current.value, +form.elements.score.value, +form.elements.weight.value);
-      form.querySelector('[role=status]').textContent = required ? `You need ${value.toFixed(2)}% on the exam. ${value > 100 ? 'This target would require more than 100%.' : value < 0 ? 'Your target is already secured, even with 0% on the exam.' : ''}` : `Your projected final grade is ${value.toFixed(2)}%.`;
+      form.querySelector('[role=status]').textContent = !required
+        ? `Your projected final grade is ${value.toFixed(2)}%.`
+        : value <= 0
+          ? 'Your target is already secured, even with 0% on the exam.'
+          : `You need ${value.toFixed(2)}% on the exam.${value > 100 ? ' This target would require more than 100%.' : ''}`;
     } catch (err) { form.querySelector('[role=status]').textContent = err.message; }
   };
   openSheet('Exam calculator', form);

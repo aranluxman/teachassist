@@ -77,11 +77,19 @@ const rawMark = (x) =>
 function weightedMean(list) {
   let sum = 0, w = 0;
   for (const e of list) {
-    const wt = typeof e.weight === "number" && e.weight >= 0 ? e.weight : 1;
+    if (!Number.isFinite(e?.percent)) continue;
+    const wt = Number.isFinite(e.weight) && e.weight >= 0 ? e.weight : 1;
     sum += e.percent * wt;
     w += wt;
   }
   return w ? sum / w : null;
+}
+
+/** Compare the same weighted task list with and without this assessment. */
+export function evaluationImpact(e, evals) {
+  const without = weightedMean(evals.filter((item) => item !== e));
+  const withTask = weightedMean(evals);
+  return without == null || withTask == null ? null : withTask - without;
 }
 
 /** Open the detail screen for a (live or demo) course object. */
@@ -90,7 +98,7 @@ export async function openCourseDetail(container, course) {
   container.innerHTML = "";
 
   const evals = (Array.isArray(course.evaluations) ? course.evaluations : []).filter(
-    (e) => e && typeof e.percent === "number"
+    (e) => Number.isFinite(e?.percent)
   );
   const mark = displayMark(course);
   const kind = markKind(course);
@@ -334,8 +342,7 @@ function strandTile(category, weight, right, percent, i = 0, rightIsMark = true)
 
 /** Bottom sheet for one evaluation: big mark, strand bars, impact. */
 function openEvaluation(e, evals, course) {
-  const others = evals.filter((x) => x !== e);
-  const impact = others.length ? weightedMean(evals) - weightedMean(others) : null;
+  const impact = evaluationImpact(e, evals);
   const strands = Array.isArray(e.strands) && e.strands.length ? e.strands : [{ category: e.category || e.name, percent: e.percent, weight: e.weight, mark: e.mark, outOf: e.outOf, level: e.level }];
   const s = subjectStyle(course?.code);
   const caption = ["Overall", rawMark(e), fmtDate(e.date)].filter(Boolean).map(escapeHtml).join(" · ");
@@ -355,7 +362,7 @@ function openEvaluation(e, evals, course) {
         impact != null && Math.abs(impact) >= 0.05 && !preferences().hideMarks
           ? `<div class="ev-impact ${impact >= 0 ? "up" : "down"}">
               <span class="ev-impact-icon" aria-hidden="true">${impact >= 0 ? GLYPHS.trendUp : GLYPHS.trendDown}</span>
-              <p>This evaluation ${impact >= 0 ? "raised" : "lowered"} your course mark by about <b>${Math.abs(Math.round(impact * 10) / 10).toFixed(1)} percentage points</b></p>
+              <p>This evaluation ${impact >= 0 ? "raised" : "lowered"} your weighted assignment average by about <b>${Math.abs(Math.round(impact * 10) / 10).toFixed(1)} percentage points</b></p>
             </div>`
           : ""
       }
@@ -396,11 +403,11 @@ export function strandBreakdown(evals) {
   for (const e of evals) {
     const parts = Array.isArray(e.strands) && e.strands.length ? e.strands : [e];
     for (const p of parts) {
-      if (typeof p.percent !== "number") continue;
+      if (!Number.isFinite(p?.percent)) continue;
       const label = String(p.category || "").trim();
       const known = strandKey(label) || (label ? "" : "f");
       const key = known || `x:${label}`;
-      const w = typeof p.weight === "number" && p.weight >= 0 ? p.weight : 1;
+      const w = Number.isFinite(p.weight) && p.weight >= 0 ? p.weight : 1;
       if (!acc.has(key)) acc.set(key, { key, name: known ? names[known] : label, sum: 0, weight: 0, plain: 0, count: 0 });
       const a = acc.get(key);
       a.sum += p.percent * w;
