@@ -8,6 +8,7 @@
 // Demo mode and servers without cloud saving stay device-only, silently.
 // ============================================================================
 
+import { requestSignal } from "./request-signal.js";
 import { sessionToken, getCourses, workerUrl, loginScope } from "./ta-client.js";
 import { preferences, savePreferences } from "./personalization.js";
 
@@ -36,7 +37,7 @@ async function send(method, body, path, account) {
         method,
         headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(15000),
+        signal: requestSignal(15000),
       });
       if (!active()) return null;
       if (res.status === 401 && attempt === 0) continue;

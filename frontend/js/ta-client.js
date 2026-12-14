@@ -11,6 +11,7 @@
 //   { code, name, currentMark, midterm, evaluations: [{ name, category, percent, weight }] }
 // ============================================================================
 
+import { requestSignal } from "./request-signal.js";
 import { deviceStore, isSharedDevice, demoSession } from "./device-store.js";
 import { readHistory, recordSnapshot, realMark, courseItems, diffItems, reasonPull } from "./history.js";
 import { WORKER_URL } from "./config.js";
@@ -313,7 +314,7 @@ async function postMarks(username, secret) {
         "content-type": "application/json",
       },
       body: JSON.stringify({ username, ...secret }),
-      signal: AbortSignal.timeout(60000),
+      signal: requestSignal(60000),
     });
   } catch {
     throw new Error("Couldn't connect to TeachAssist. Check your connection and try again.");
@@ -523,7 +524,7 @@ export async function getSavedCourses() {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ username: num, cred }),
-      signal: AbortSignal.timeout(8000),
+      signal: requestSignal(8000),
     });
     const body = res.ok ? await res.json() : null;
     if (scope !== loginScope() || !isLoggedIn() || !Array.isArray(body?.courses) || !body.courses.length) return null;

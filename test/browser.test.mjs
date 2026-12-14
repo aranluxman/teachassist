@@ -14,7 +14,7 @@ const mime = {
   webmanifest: "application/manifest+json", png: "image/png", webp: "image/webp", svg: "image/svg+xml",
 };
 async function serve(t) {
-  const api = { offline: false, marks: 0 };
+  const api = { offline: false, marks: 0, chats: [] };
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, "http://localhost").pathname;
     // Test a phone-sized viewport even on browsers with a minimum window width.
@@ -26,6 +26,12 @@ async function serve(t) {
     if (path.startsWith("/api/")) {
       res.setHeader("Content-Type", "application/json");
       res.setHeader("Cache-Control", "no-store");
+      if (path === "/api/chat" && req.method === "POST") {
+        let message = "";
+        for await (const chunk of req) message += chunk;
+        api.chats.push(JSON.parse(message));
+        return res.end(JSON.stringify({ reply: "Fixture response", remaining: 10 }));
+      }
       if (path === "/api/marks" && req.method === "POST") {
         api.marks++;
         if (api.offline) { res.statusCode = 503; return res.end("{}"); }
@@ -158,6 +164,31 @@ for (const [binary, options] of [
       assert.equal(await execute("return location.hash"), "#course/MTH1W1-02");
       await click("#screen-detail [data-back]");
       await find("#screen-courses:not(.hidden) .course-card");
+      await click('#tabbar [data-tab="guidance"]');
+      await click(".gh-ai-btn");
+      await find(".ai-app");
+      await fits("Study assistant");
+      const ask = async text => {
+        await type("#ai-input", text);
+        await click(".ai-send");
+        await find(".ai-app [data-new]:enabled");
+        await find(".ai-msg.ai-assistant:not(.ai-typing)");
+      };
+      await ask("First question");
+      assert.equal("marks" in api.chats[0], false);
+      await click("#ai-share-input");
+      await ask("With marks");
+      assert.equal(api.chats[1].marks[0].mark, 86);
+      await click("#ai-share-input");
+      await ask("Without marks");
+      assert.equal("marks" in api.chats[2], false);
+      assert.deepEqual(api.chats[2].messages, [{ role: "user", text: "Without marks" }]);
+      await click("#ai-share-input");
+      await click("#screen-guidance .back-btn");
+      await click(".gh-ai-btn");
+      await find("#ai-share-input:not(:checked)");
+      await click(".ai-app [data-new]");
+      await find(".ai-hello");
       await execute("sessionStorage.clear()");
       await visit(url);
       await click("#demo-btn");

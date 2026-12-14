@@ -37,31 +37,19 @@ source and rebuild command live in [`../worker`](../worker).
   paper. Open that evaluation again to review or remove its pages. Photos stay in
   this browser, scoped to the student and evaluation. Shared-computer uploads only
   last while the page is open.
-- **Guidance** — my school (principal, VPs, bell times, phone, website,
-  official boundary map), an interactive **school map** of all 218 YRDSB
-  schools, a counsellor card, an **OSSD diploma tracker**, a full **volunteer
-  hours** log, appointment reminders, and verified resource links with icons.
-- **Assistant** — a conversational chat that answers from your own data on the
-  device: what you need on a final, what-if scores, advice and weekly study
-  plans built from your weakest categories (sized to your daily study time),
-  school questions (bell times, principal…), credits and hours. It remembers
-  the conversation, so "How can I improve in Science?" → "Make that a plan for
-  this week" → "I only have 30 minutes a day" stays one thread. It asks one
-  clarifying question when a course or number is missing, labels estimates,
-  and says so when something is outside what it can do. The quick calculator
-  lives behind the Calculator button. Course pages have an "Ask about this
-  course" shortcut. Chats are kept per account in this tab's sessionStorage
-  only, and close with the tab.
-- **Science** — a static analytics deep-dive for the Grade 9 Science course.
-- **Links** — an editable, locally-stored list of student tools.
-- **Settings** — a Theme page (System / Dark / Light × Default, Mono, Tide, Olive, Ember, Blossom, Sky, Coral, Lavender, Gold), notification preferences, advanced server settings, diagnostic reports, refresh, and sign out.
+- **Guidance** includes school tools and a map, exam calculator, volunteer
+  log, GPA estimate, resources, notes, calendar and optional Gemini assistant.
+- **Dreams** includes career plans, course targets and personal goals.
+- **Settings** includes appearance, accessibility, notifications, privacy,
+  grade export, device sign-in, sign-out and account data deletion.
 - **Profile** — editable name, school, photo and cover; customizable quick actions, volunteer log, exam calculator, and student ID reference.
 
 ## URLs
 
 Every screen has its own address, so refresh, Back and bookmarks work:
 `app.html#courses`, `#course/MTH1W`, `#guidance`, `#guidance/map`,
-`#guidance/volunteer`, `#dreams`, `#assistant`, `#settings`, `#profile`.
+`#guidance/volunteer`, `#guidance/notes`, `#guidance/calendar`,
+`#guidance/assistant`, `#dreams`, `#settings`, `#profile`.
 
 ## School data
 
@@ -129,24 +117,14 @@ pages) each ship in a text-safe shade plus a tint for pills and bars, in both
 light and dark themes.
 
 
-## Dashboard refresh (v4)
+## Validation
 
-- Responsive course dashboard, book-and-spark SVG logo, gentle transitions, and 15 themes.
-- Dreams: career, destination, motivation, average target, and individual course targets.
-- Personalization: name, compact layout, larger text, reduced animation, opaque navigation, and visual grade concealment on the dashboard. Preferences stay in this browser and are scoped by student number (demo uses a separate profile).
-- The Links tab is replaced by Dreams and Assistant; Guidance remains. Science is available through its regular course card; the separate Science page has been removed.
-- Assistant arithmetic and explicit grade commands work locally. Examples: `sqrt(144) + 2^3`, `Current 85, target 90, remaining 30`, and `Current 88, score 95, remaining 20`.
-- Natural-language questions require deploying the updated Worker with its `AI` binding. The model extracts inputs; shared code validates and calculates results. Missing inputs produce clarification. Only the student's typed question is sent to the model, plus, when replying to the model's own clarification, the earlier question and that clarification. Account credentials, the course snapshot and on-device answers are never sent. The AI endpoint keeps no history; conversation memory (topic course, last intent, study time) lives in `js/assistant-chat.js` on the device. Demo mode does not call AI.
-- This assistant handles arithmetic, target grades, projected grades, and weighted averages; it is not a general symbolic algebra tutor. Decimal arithmetic uses JavaScript numbers and displays up to 12 significant digits. Grade predictions assume supplied final-grade weights and a 100% maximum.
-
-### Validation
-
-Run `npm test` at the repository root for frontend, grade math, AI validation, and route authorization tests. Run `npm test` in `worker/` for the existing parser and cache suites.
-
-### Release
-
-Publish `frontend/` through the existing Cloudflare Pages configuration. The Pages backend now deploys with these files; see “Publishing the sign-in fix” below for optional AI bindings and rebuilding the bundle. Workers AI usage is billed/limited under the Cloudflare account.
-
+Use Node 22. Run `npm test` at the repository root for browser, grade math,
+backup and session tests. ChromeDriver and GeckoDriver run the browser checks
+against a loopback server with synthetic responses. The PostgreSQL test uses
+a temporary database when the server tools are installed. Look for skipped
+checks in the test output. Run `npm ci --prefix worker` and
+`npm --prefix worker test` for the simulated Worker and bundle checks.
 
 ### Phone layout
 
@@ -168,9 +146,9 @@ photos continue to use browser storage.
 Every live request posts the current student's credentials. The frontend no
 longer reads the shared owner `/api/cached` endpoint. Student POSTs do not write
 to the owner cache, and malformed requests never fall back to owner credentials.
-The existing server-side `API_KEY` signs one-hour assistant capabilities; the
-browser receives that limited token, never the API key. Owner GET/cache/debug
-routes retain their existing administrative gate.
+The server issues one-hour tokens for backup and assistant requests. The
+browser never needs the signing key. The Pages entry point excludes owner
+GET, cache and debug routes.
 
 - Grade history records up to 60 snapshots per account and server on this device,
   including intraday changes. The chart follows currently displayed courses and
@@ -186,23 +164,12 @@ routes retain their existing administrative gate.
   staff directory. The bundled demo includes sample teachers.
 - Volunteer hours are a personal log; school approval is separate. The exam
   calculator supports required exam marks and projected final grades.
-- Guidance lets students record already-booked appointments. It does not make a
-  booking with their school. Reminders trigger within 15 minutes before the saved
-  appointment while the page is active.
+- Calendar events share the notes backup. Notifications check for upcoming
+  deadlines while the app is open. These reminders do not book appointments.
 - Mark checks run every five minutes while the page is visible. In-page alerts
   work without permission. Device notifications require browser permission and
-  may require home-screen installation on phones. The service worker displays
-  notifications only: it does not cache student information or perform closed-app
-  background checks. Failed requests do not generate “no change” notifications.
-- Advanced notifications include no-change alerts (dependent on mark alerts).
-  Existing translucent-surface settings provide the website's glass option.
-  Native Liquid Glass and secret experiment codes have no website backend and
-  are not presented as functioning features.
-- Advanced settings validate custom server URLs and offer Reset default. Only
-  choose a trusted compatible server because it receives the login credentials.
-  Diagnostic reports are previewed before downloading/sharing and exclude student
-  numbers, grades, credentials, profile data, and server URLs.
-
+  may require home-screen installation on phones. The service worker supports notifications and caches static app
+  assets. It does not cache API requests or check marks while the app is closed. Failed requests do not generate “no change” notifications.
 ### Ask AI — study assistant (optional, Google Gemini)
 
 Guidance → **Ask AI** (`#guidance/assistant`) answers school questions (concepts,
@@ -210,15 +177,17 @@ homework guidance, essays, French, study plans, courses, careers) through
 `POST /api/chat` (`worker/src/chat.js`, model `gemini-3.5-flash-lite`, then
 `gemini-3.8-flash` if a model is unavailable; set `GEMINI_MODEL` to override).
 
-- **What's sent:** only the chat thread (last 12 messages). Course names and marks
-  are added only while the student turns on "Share my marks" (off by default,
-  reset by New chat). Login and student number are never sent. The thread is
-  kept on the device.
-- **Safety:** school-focused system prompt, Gemini safety filters on, and
-  self-harm messages get Kids Help Phone right away without calling the model.
-- **Cost:** 30 questions per student per day (Toronto time), counted by the
-  one-way subject in the signed session. Free-tier Gemini may use prompts to
-  improve Google's models; use a paid key to turn that off.
+The assistant sends the latest question and up to 11 previous messages from
+this visit, plus up to three images on the current question. Grade sharing
+requires a separate choice each visit. It includes course codes, marks and
+up to 15 recent assessments per course. Changing this setting clears the
+conversation context sent with future messages. A local history of up to
+40 messages excludes image data.
+
+The Worker applies a 30-question daily limit in Toronto time. Verify the
+provider's current age restrictions, data use, retention and applicable
+school permissions before enabling the service for students. Keep credentials
+and personal data out of chat and screenshots.
 
 Setup in Cloudflare Pages → the project → Settings:
 1. **Variables and secrets:** add secret `GEMINI_API_KEY` (from
