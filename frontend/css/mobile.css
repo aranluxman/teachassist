@@ -1,12 +1,14 @@
+/* Reserve the floating bar when tabbing to, or scrolling to, a control. */
+html {
+  scroll-padding-bottom: calc(var(--tabbar-h, 72px) + 24px + env(safe-area-inset-bottom));
+}
+
 /* Phone layout: keep marks and courses close to the top, with thumb-sized controls. */
 @media (max-width: 767px) {
   :root {
     --topbar-h: 64px;
     --tabbar-h: 68px;
     --tabbar-gap: 0px;
-  }
-  html {
-    scroll-padding-bottom: calc(90px + env(safe-area-inset-bottom));
   }
   body {
     min-height: 100svh;

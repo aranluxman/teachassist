@@ -89,7 +89,13 @@ async function connect(t, binary, options) {
     const element = await send("/element", { using: "css selector", value: css });
     return "/element/" + element["element-6066-11e4-a52e-4f735466cecf"];
   };
-  const click = async (css) => send(await find(css) + "/click");
+  const click = async (css) => {
+    const element = await find(css);
+    // Driver auto-scroll aligns the target with the bottom edge, behind the
+    // floating tab bar. Scroll it into view, then use a real WebDriver click.
+    await execute("document.querySelector(arguments[0]).scrollIntoView({block:'center',behavior:'instant'})", css);
+    await send(element + "/click");
+  };
   const type = async (css, text) => send(await find(css) + "/value", { text });
   const visit = async (url) => { await send("/url", { url }); await send("/frame", { id: 0 }); };
   return { visit, click, type, find, execute, close: () => call(root, undefined, "DELETE") };
