@@ -128,6 +128,7 @@ export async function unlockApp() {
 
 /** After a password sign-in, the student has proved who they are. */
 export function markAppUnlocked() {
+  if (isSharedDevice() || isDemo()) return;
   const raw = localStorage.getItem(CHECK);
   const record = checkRecord();
   if (record) sessionStorage.setItem(CHECK_UNLOCKED, checkKey(record));

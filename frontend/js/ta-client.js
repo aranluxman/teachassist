@@ -11,7 +11,7 @@
 //   { code, name, currentMark, midterm, evaluations: [{ name, category, percent, weight }] }
 // ============================================================================
 
-import { deviceStore, isSharedDevice } from "./device-store.js";
+import { deviceStore, isSharedDevice, demoSession } from "./device-store.js";
 import { readHistory, recordSnapshot, realMark, courseItems, diffItems, reasonPull } from "./history.js";
 import { WORKER_URL } from "./config.js";
 import { DEMO_COURSES, DEMO_SCRAPED_AT } from "./demo-data.js";
@@ -21,7 +21,8 @@ import { createDeviceSignIn, encryptDeviceCredential, unlockDeviceCredential } f
 const LS = {
   url: "ta_worker_url", // legacy custom server; cleared, never used
   num: "ta_student_number",
-  pass: "ta_password", // legacy in localStorage; only ever kept in sessionStorage now
+  login: "ta_login_generation", // changes only on a new sign-in, never on refresh
+  pass: "ta_password", // legacy only, remove without reading
   cred: "ta_cred",
   demo: "ta_demo_mode",
   protected: "ta_device_signin",
@@ -58,9 +59,18 @@ export function workerUrl() {
 export function studentNumber() {
   return deviceStore().getItem(LS.num) || "";
 }
-/** A password still held for this tab only (or left by an old version in localStorage). */
-function password() {
-  return sessionStorage.getItem(LS.pass) || localStorage.getItem(LS.pass) || "";
+/** Tie asynchronous work to the login that started it, including across tabs. */
+export function loginScope() {
+  if (isDemo()) return "demo";
+  const student = studentNumber();
+  if (!student) return "";
+  return `${isSharedDevice() ? "tab" : "device"}:${student}:${deviceStore().getItem(LS.login) || ""}`;
+}
+
+/** Older versions saved unsealed passwords. Ask for a fresh sign-in instead. */
+export function clearLegacyPasswords() {
+  localStorage.removeItem(LS.pass);
+  sessionStorage.removeItem(LS.pass);
 }
 function readDeviceSignIn(raw = localStorage.getItem(LS.protected)) {
   try {
@@ -85,7 +95,7 @@ function sealedCred() {
   return deviceStore().getItem(LS.cred) || "";
 }
 export function isLoggedIn() {
-  return isDemo() || !!(studentNumber() && (sealedCred() || (!activeDeviceSignIn() && password())));
+  return isDemo() || !!(studentNumber() && sealedCred());
 }
 function storeUnlockedCredential(record, cred) {
   sessionStorage.setItem(LS.unlocked, `${protectionIdentity(record)}:${cred}`);
@@ -96,17 +106,9 @@ function discardUnprotectedCredentials() {
   localStorage.removeItem(LS.cred);
   sessionStorage.removeItem(LS.pass);
 }
-/** Keep the Worker's sealed credential, or the legacy backend's tab-only password. */
-function keepCredential(cred, pass) {
-  localStorage.removeItem(LS.pass);
-  if (cred) {
-    deviceStore().setItem(LS.cred, cred);
-    sessionStorage.removeItem(LS.pass);
-  } else if (pass) {
-    // A backend that can't seal (no API_KEY) gets the password for this tab
-    // only; closing the tab forgets it.
-    sessionStorage.setItem(LS.pass, pass);
-  }
+function keepCredential(cred) {
+  if (!cred) throw new Error("Sign-in could not be saved securely. Please contact the site owner.");
+  deviceStore().setItem(LS.cred, cred);
 }
 
 export function deviceSignInEnabled() {
@@ -205,12 +207,14 @@ export async function unlockDeviceSignInLocally() {
 // ---- demo mode ---------------------------------------------------------------
 /** True when browsing the bundled TeachAssist snapshot instead of live marks. */
 export function isDemo() {
-  return localStorage.getItem(LS.demo) === "1";
+  return demoSession();
 }
 /** Enter demo mode: browse the bundled snapshot without signing in. */
 export function enterDemo() {
   authRevision++;
-  localStorage.setItem(LS.demo, "1");
+  sessionStorage.setItem(LS.demo, "1");
+  cacheAccount = null;
+  savedCopyAt = null;
   cache = DEMO_COURSES;
   cachedAt = DEMO_SCRAPED_AT;
   saveSnapshot(DEMO_COURSES);
@@ -276,7 +280,7 @@ export function overallAverage(courses) {
 }
 
 export function sessionToken() {
-  if (activeDeviceSignIn() && !sealedCred()) return "";
+  if (isDemo() || !studentNumber() || (activeDeviceSignIn() && !sealedCred())) return "";
   return sessionStorage.getItem(`ta-session:${workerUrl()}:${studentNumber()}`) || "";
 }
 
@@ -339,11 +343,14 @@ export function resetSignInService() {
 /** Sign in: validates the credentials by fetching marks, then stores them. */
 export async function login(num, pass) {
   const username = num.trim();
+  clearLegacyPasswords();
   const revision = ++authRevision;
+  const scope = loginScope();
   const previous = isSharedDevice() ? null : readDeviceSignIn();
   const identity = protectionIdentity(previous);
   const result = await postMarks(username, { password: pass, quick: true });
   ensureCurrent(revision, identity);
+  if (scope !== loginScope()) throw new Error("Your sign-in changed. Try again.");
   if (previous?.student === username) {
     if (!result.cred) throw new Error("The sign-in service couldn’t save a protected session. Try again later.");
     const record = { ...previous, generation: crypto.randomUUID(), box: await encryptDeviceCredential(previous, result.cred) };
@@ -351,12 +358,20 @@ export async function login(num, pass) {
     localStorage.setItem(LS.protected, JSON.stringify(record));
     storeUnlockedCredential(record, result.cred);
   } else {
-    keepCredential(result.cred, pass);
+    keepCredential(result.cred);
     if (previous) localStorage.removeItem(LS.protected);
   }
   deviceStore().setItem(LS.num, username);
+  deviceStore().setItem(LS.login, crypto.randomUUID());
+  sessionStorage.removeItem(LS.demo);
   localStorage.removeItem(LS.demo);
-  localStorage.removeItem(LS.expired);
+  if (!isSharedDevice()) localStorage.removeItem(LS.expired);
+  // A new login must not reuse a previous account's in-memory data or token.
+  cache = null;
+  cacheAccount = null;
+  inflight = null;
+  cachedAt = savedCopyAt = null;
+  sessionStorage.removeItem(`ta-session:${workerUrl()}:${username}`);
   return acceptMarks(result);
 }
 
@@ -417,29 +432,29 @@ export async function getCourses({ refresh = false } = {}) {
 }
 
 async function fetchCourses(account, refresh) {
-  // Refresh with the sealed box. A phone from before sealing still holds the
-  // password: send it once, then keepCredential swaps it for a box.
+  // Only a sealed login may be reused on refresh.
   const revision = authRevision;
   const student = studentNumber();
+  const scope = loginScope();
   const record = activeDeviceSignIn();
   const identity = protectionIdentity(readDeviceSignIn());
   const cred = sealedCred();
-  const legacy = !cred && password();
+  if (!cred) throw new Error("Please sign in again.");
   let result;
   try {
-    result = await postMarks(student, legacy ? { password: legacy } : { cred });
+    result = await postMarks(student, { cred });
   } catch (err) {
-    if (err.code === "TA_CRED_EXPIRED" && !isDemo() && revision === authRevision && account === `${workerUrl()}:${studentNumber()}` &&
+    if (err.code === "TA_CRED_EXPIRED" && scope === loginScope() && !isDemo() && revision === authRevision && account === `${workerUrl()}:${studentNumber()}` &&
       (isSharedDevice() || identity === protectionIdentity(readDeviceSignIn()))) {
       if (record && protectionIdentity(activeDeviceSignIn()) === protectionIdentity(record)) lockDeviceSignIn();
       else if (!record) signOut();
     }
     throw err;
   }
-  if (isDemo()) throw new Error("Your sign-in changed. Try again.");
+  if (scope !== loginScope()) throw new Error("Your sign-in changed. Try again.");
   ensureCurrent(revision, identity, student);
   if (record) await keepProtectedRefresh(record, result.cred, cred, revision);
-  else keepCredential(result.cred, legacy);
+  else if (result.cred) keepCredential(result.cred);
   return acceptMarks(result, { refresh, useLastMarks: true });
 }
 
@@ -484,6 +499,7 @@ export async function getSavedCourses() {
   if (isDemo() || !isLoggedIn()) return null;
   const local = readStudentData(LAST, null);
   if (Array.isArray(local?.courses) && local.courses.length) return { courses: local.courses, savedAt: local.at || null };
+  const scope = loginScope();
   const num = studentNumber(), cred = sealedCred();
   if (!cred) return null;
   try {
@@ -494,7 +510,7 @@ export async function getSavedCourses() {
       signal: AbortSignal.timeout(8000),
     });
     const body = res.ok ? await res.json() : null;
-    if (num !== studentNumber() || !Array.isArray(body?.courses) || !body.courses.length) return null;
+    if (scope !== loginScope() || !isLoggedIn() || !Array.isArray(body?.courses) || !body.courses.length) return null;
     return { courses: body.courses, savedAt: body.savedAt || null };
   } catch { return null; }
 }
@@ -504,16 +520,28 @@ export function requireLogin() {
     window.location.replace("index.html");
     return false;
   }
-  window.addEventListener("pageshow", event => {
-    if (event.persisted && !isLoggedIn()) window.location.replace("index.html");
-  });
+  const scope = loginScope();
+  const tokenKey = `ta-session:${workerUrl()}:${studentNumber()}`;
+  // localStorage is shared between tabs. Stop displaying the previous
+  // student's page as soon as another tab signs out or changes accounts.
+  const recheck = () => {
+    if (scope === loginScope() && isLoggedIn()) return;
+    document.documentElement.style.visibility = "hidden";
+    authRevision++;
+    cache = inflight = null;
+    sessionStorage.removeItem(tokenKey);
+    sessionStorage.removeItem(LS.unlocked);
+    sessionStorage.removeItem("ta_app_lock_unlocked");
+    window.location.replace("index.html");
+  };
+  window.addEventListener("storage", recheck);
+  window.addEventListener("pageshow", recheck);
   return true;
 }
 
 export function signOut() {
   authRevision++;
-  const record = readDeviceSignIn();
-  const keepSavedDeviceSignIn = record && (isSharedDevice() || isDemo());
+  const temporary = isSharedDevice() || isDemo();
   // Ask the server to cancel this saved login everywhere (so a copy of the box
   // stops working too). Best effort: signing out here never waits on it.
   const cred = sealedCred();
@@ -528,10 +556,11 @@ export function signOut() {
     } catch { /* offline or no fetch: the device copy is still removed below */ }
   }
   sessionStorage.removeItem(`ta-session:${workerUrl()}:${studentNumber()}`);
-  if (!keepSavedDeviceSignIn) {
+  if (!temporary) {
     localStorage.removeItem(LS.protected);
     localStorage.removeItem("ta_app_lock"); // the app lock's passkey (app-lock.js)
     localStorage.removeItem(LS.num);
+    localStorage.removeItem(LS.login);
     localStorage.removeItem(LS.pass);
     localStorage.removeItem(LS.cred);
   }
@@ -539,15 +568,20 @@ export function signOut() {
   sessionStorage.removeItem("ta_app_lock_unlocked");
   sessionStorage.removeItem(LS.pass);
   sessionStorage.removeItem(LS.num);
+  sessionStorage.removeItem(LS.login);
   sessionStorage.removeItem(LS.cred);
+  sessionStorage.removeItem(LS.demo);
   localStorage.removeItem(LS.demo);
-  localStorage.removeItem(LS.expired);
+  if (!temporary) localStorage.removeItem(LS.expired);
   localStorage.removeItem(LS.url);
   localStorage.removeItem("ta_api_key");
   // A shared computer: drop everything this tab kept (marks, settings, the flag).
   if (isSharedDevice()) sessionStorage.clear();
   cache = null;
-  window.location.replace("index.html");
+  cacheAccount = null;
+  inflight = null;
+  cachedAt = savedCopyAt = null;
+  window.location.replace(temporary && studentNumber() ? "index.html?password" : "index.html");
 }
 
 // ---- Grade history and recent updates -------------------------

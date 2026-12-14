@@ -232,21 +232,17 @@ Setup in Cloudflare Pages → the project → Settings:
 Deploy `frontend/` through the existing Cloudflare Pages Git integration. Pages
 recognizes its bundled `_worker.js` automatically; `_routes.json` sends `/api/*`
 requests to it and serves the rest as static assets. Frontend and sign-in backend
-now deploy together. No separate Worker deployment, API key, KV binding, or owner
-school credentials are needed for students to sign in.
+deploy together. Configure a server-side `VAULT_SECRET` (or the existing
+`API_KEY` fallback) before enabling student sign-in. The dashboard rejects
+responses without a sealed login and clears legacy plaintext passwords on boot.
+No student password or owner school credentials belong in the Pages settings.
 
-The default API is the website's own origin, including on preview domains. Old
-saved references to the standalone `teachassist-marks.aran-luxman.workers.dev`
-service migrate once to that default. Other custom servers are preserved. A
-failed sign-in offers **Reset sign-in connection** without exposing configuration
-fields. Legacy API keys are removed from browser storage during migration.
-
-The Pages backend exposes only student marks, the assistant, and a public
-`GET /api/status` health check. Owner/cache/debug APIs are not accessible there.
-AI questions require an `AI` binding and a server-only `API_KEY` on the Pages
-project. Without those optional bindings, ordinary sign-in and local calculators
-still work, and AI requests explain that setup is missing. The standalone Worker
-remains available for the optional owner cron and custom installations.
+The browser uses its own origin and discards legacy custom server addresses
+and API keys. The Pages Worker handles student marks, saved marks, sign-out,
+backups, notes, the optional assistant and a health check. See the
+[Worker configuration](../worker/README.md#pages-settings-secrets-and-cloud-saving-supabase)
+for the stable account key, session signing, Supabase and KV settings. Keep
+production credentials out of untrusted preview builds.
 
 After changing backend source, run `npm --prefix worker run build:pages` and
 commit `frontend/_worker.js`. `npm --prefix worker test` checks the bundle matches

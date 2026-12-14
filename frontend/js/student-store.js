@@ -1,9 +1,9 @@
-import { deviceStore } from './device-store.js';
+import { deviceStore, demoSession } from './device-store.js';
 
 // Personal tools stay in this browser, separated by account and demo mode.
 // A shared-computer sign-in keeps them in this tab only (device-store.js).
 export function accountKey() {
-  return localStorage.getItem('ta_demo_mode') === '1' ? 'demo' : deviceStore().getItem('ta_student_number') || 'guest';
+  return demoSession() ? 'demo' : deviceStore().getItem('ta_student_number') || 'guest';
 }
 export function readStudentData(name, fallback) {
   try { return JSON.parse(deviceStore().getItem(`ta-tools:${accountKey()}:${name}`)) ?? fallback; }

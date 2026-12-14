@@ -5,6 +5,7 @@ import "./site-address.js";
 import { registerServiceWorker, installMode, promptInstall, onInstallChange } from "./install.js";
 import {
   login,
+  clearLegacyPasswords,
   isLoggedIn,
   enterDemo,
   resetSignInService,
@@ -16,8 +17,15 @@ import { startProgress } from "./sign-in-progress.js";
 import { initMotion, motionEnabled, shake, replay } from "./motion.js";
 import { applyPreferences } from "./personalization.js";
 import { CONTACT_FORM_URL, CONTACT_EMAIL } from "./config.js";
-import { setSharedDevice } from "./device-store.js";
+import { setSharedDevice, storageAvailable } from "./device-store.js";
 import { appLocked, markAppUnlocked } from "./app-lock.js";
+const ready = storageAvailable();
+if (!ready) {
+  document.getElementById("auth-error").textContent = "This browser blocks site storage. Allow it to sign in or try the demo.";
+  document.querySelectorAll("[data-demo], #auth-form input, #auth-form button").forEach((control) => { control.disabled = true; });
+} else {
+  clearLegacyPasswords();
+}
 registerServiceWorker();
 
 // Motion follows the same Settings toggle the app uses.
@@ -28,7 +36,7 @@ initMotion();
 // app: it shows its own lock screen. "?password" comes from that lock screen's
 // "Use your password instead", so stay here for the password then.
 const wantsPassword = new URLSearchParams(location.search).has("password");
-if (!wantsPassword && (isLoggedIn() || appLocked())) window.location.replace("app.html");
+if (ready && !wantsPassword && (isLoggedIn() || appLocked())) window.location.replace("app.html");
 
 // ── Install ("Install app", or the iPhone steps) ────────────────────────────
 const installSlot = document.getElementById("install-slot");
@@ -56,7 +64,9 @@ function leaveTo(url) {
 const DEMO_SCREENS = ["courses", "dreams", "guidance"];
 document.querySelectorAll("[data-demo]").forEach((btn) =>
   btn.addEventListener("click", () => {
-    enterDemo();
+    if (document.getElementById("auth-submit").disabled) return;
+    try { enterDemo(); }
+    catch { return fail("This browser could not open the demo. Check your site storage settings."); }
     const screen = DEMO_SCREENS.includes(btn.dataset.demo) ? btn.dataset.demo : "courses";
     leaveTo(`app.html#${screen}`);
   }),
@@ -151,21 +161,27 @@ const passkeyLabel = passkeyButton.querySelector("span");
 
 const clearError = () => {
   errorEl.textContent = "";
+  student.removeAttribute("aria-invalid");
+  password.removeAttribute("aria-invalid");
   document.getElementById("auth-error-code").textContent = "";
+  document.getElementById("auth-error-trace").textContent = "";
   document.getElementById("auth-error-details").classList.add("hidden");
 };
-const fail = (message) => {
+const fail = (message, field) => {
+  if (field) { field.setAttribute("aria-invalid", "true"); field.focus(); }
   errorEl.textContent = message;
   replay(errorEl, "m-error-in");
   shake(form);
 };
 
-deviceVerificationAvailable().then(available => {
+if (ready) deviceVerificationAvailable().then(available => {
   function updatePasskeyOption() {
     passkeySignIn.classList.toggle("hidden", !available || shared.checked || !canUnlockDeviceSignIn());
   }
   shared.addEventListener("change", () => {
-    if (!shared.checked) setSharedDevice(false);
+    if (!shared.checked) {
+      try { setSharedDevice(false); } catch (error) { fail(error.message); }
+    }
     updatePasskeyOption();
   });
   updatePasskeyOption();
@@ -201,6 +217,12 @@ function toPasswordStep() {
   (password.value ? submit : password).focus({ preventScroll: true });
 }
 function toNumberStep() {
+  if (submit.disabled) return;
+  password.value = "";
+  password.type = "password";
+  showPassword.textContent = "Show";
+  showPassword.setAttribute("aria-pressed", "false");
+  showPassword.setAttribute("aria-label", "Show password");
   form.dataset.step = "number";
   stepPassword.inert = true;
   student.readOnly = false;
@@ -234,21 +256,22 @@ form.addEventListener("submit", async (e) => {
   const num = student.value.trim();
 
   if (form.dataset.step === "number") {
-    if (!num) return fail("Enter your student number.");
-    if (!/^[0-9]+$/.test(num)) return fail("Your student number is only digits.");
+    if (!num) return fail("Enter your student number.", student);
+    if (!/^[0-9]{1,20}$/.test(num)) return fail("Use only digits for your student number.", student);
     return toPasswordStep();
   }
 
   const pass = password.value;
-  if (!pass) return fail("Enter your password.");
+  if (!pass) return fail("Enter your password.", password);
   submit.disabled = true;
   passkeyButton.disabled = true;
   submit.classList.add("is-busy");
   label.textContent = "Signing in…";
   const progress = startProgress(document.getElementById("signin-progress"));
-  // Shared computer: this tab keeps everything, and closing it clears it all.
-  setSharedDevice(document.getElementById("shared-device").checked);
+  changeNumber.disabled = shared.disabled = password.readOnly = true;
   try {
+    // Ensure tab-only storage actually works before submitting the password.
+    setSharedDevice(document.getElementById("shared-device").checked);
     await login(num, pass);
     markAppUnlocked();
     progress.opening();
@@ -271,8 +294,13 @@ form.addEventListener("submit", async (e) => {
     if (!submit.classList.contains("is-done")) {
       submit.disabled = false;
       passkeyButton.disabled = false;
+      changeNumber.disabled = shared.disabled = password.readOnly = false;
       submit.classList.remove("is-busy");
       label.textContent = "Sign in";
     }
   }
 });
+
+// Until the handler above exists, a form submission must not navigate or
+// put an autofilled student number or password into the address bar.
+if (ready) submit.disabled = false;

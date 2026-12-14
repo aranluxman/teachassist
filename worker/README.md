@@ -20,7 +20,10 @@ saving is unavailable.
 
 The main website now bundles this implementation into `frontend/_worker.js` so
 student sign-in deploys with Cloudflare Pages. It does not need a separate Worker
-deployment or any API key for sign-in. `src/pages.js` permits same-origin student
+deployment. The web client requires a server-side `VAULT_SECRET` or its existing
+`API_KEY` fallback to seal a login. An unconfigured server can return marks to
+a direct request, but the dashboard refuses to save a plaintext password.
+`src/pages.js` permits same-origin student
 routes only and never passes owner credentials or the owner cache into the handler.
 It also works on Pages preview domains.
 

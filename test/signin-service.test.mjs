@@ -36,7 +36,7 @@ test('old API-key gate, invalid passwords, and missing Pages backend have distin
     }
   } finally { globalThis.fetch = originalFetch; }
 });
-test('the phone keeps a sealed credential, never the password, and old phones migrate', async () => {
+test('the phone keeps only a sealed credential and never silently reuses an old password', async () => {
   const { getCourses } = await import('../frontend/js/ta-client.js');
   const originalFetch = globalThis.fetch;
   const sent = [];
@@ -55,24 +55,26 @@ test('the phone keeps a sealed credential, never the password, and old phones mi
     assert.deepEqual(sent.at(-1), { username: '111', cred: 'v1.box.one' }, 'refresh sends the box, not a password');
     assert.equal(localStorage.getItem('ta_cred'), 'v1.box.two', 'the fresh box replaces the old one');
 
-    // A phone from before sealing: password in storage, no box yet.
+    // The dashboard discards legacy plaintext passwords without sending them.
+    const { clearLegacyPasswords, isLoggedIn } = await import('../frontend/js/ta-client.js');
     localStorage.removeItem('ta_cred');
     localStorage.setItem('ta_password', 'old-pw');
-    globalThis.fetch = reply('v1.box.three');
-    await getCourses({ refresh: true });
-    assert.deepEqual(sent.at(-1), { username: '111', password: 'old-pw' }, 'the old password is sent once');
-    assert.equal(localStorage.getItem('ta_password'), null, 'and then deleted');
-    assert.equal(localStorage.getItem('ta_cred'), 'v1.box.three');
+    sessionStorage.setItem('ta_password', 'old-tab-pw');
+    assert.equal(isLoggedIn(), false);
+    await assert.rejects(() => getCourses({ refresh: true }), /Not signed in/);
+    clearLegacyPasswords();
+    assert.equal(localStorage.getItem('ta_password'), null);
+    assert.equal(sessionStorage.getItem('ta_password'), null);
+    assert.equal(sent.length, 2);
 
-    // A backend that can't seal keeps the password for this tab only.
-    localStorage.removeItem('ta_cred');
+    // A missing server secret must not turn a school password into browser storage.
     globalThis.fetch = reply('');
-    await login('111', 'tab-pw');
-    assert.equal(localStorage.getItem('ta_password'), null, 'never written to localStorage');
-    assert.equal(sessionStorage.getItem('ta_password'), 'tab-pw', 'kept for this tab only');
+    await assert.rejects(() => login('111', 'tab-pw'), /saved securely/);
+    assert.equal(localStorage.getItem('ta_password'), null);
+    assert.equal(sessionStorage.getItem('ta_password'), null);
+    assert.equal(isLoggedIn(), false);
     globalThis.fetch = reply('v1.box.four');
-    await getCourses({ refresh: true });
-    assert.equal(sessionStorage.getItem('ta_password'), null, 'dropped once a box is issued');
+    await login('111', 'tab-pw');
     assert.equal(localStorage.getItem('ta_cred'), 'v1.box.four');
 
     // Sign Out asks the server to cancel the saved login, then clears the device.

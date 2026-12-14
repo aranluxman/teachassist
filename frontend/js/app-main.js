@@ -4,7 +4,7 @@ import "./site-address.js";
 import { registerServiceWorker } from "./install.js";
 import { renderProfile } from "./profile.js";
 import { startNotificationChecks } from "./notifications.js";
-import { requireLogin, getCourses } from "./ta-client.js";
+import { requireLogin, getCourses, clearLegacyPasswords } from "./ta-client.js";
 import { renderCourses, courseLabel, withoutPending } from "./courses.js";
 import { renderSchoolMap } from "./schools.js";
 import { renderVolunteer } from "./volunteer.js";
@@ -26,6 +26,8 @@ import {
 import { initGlass } from "./glass.js";
 import { initHaptics } from "./customize.js";
 import { gateApp, appLocked, watchAppLock } from "./app-lock.js";
+import { storageAvailable } from "./device-store.js";
+import { fullCode } from "./subjects.js";
 
 const screens = {
   profile: document.getElementById("screen-profile"),
@@ -63,7 +65,7 @@ function showScreen(name) {
 // changes the hash; the hashchange handler does the rendering.
 let pendingCourse = null;
 let navigation = 0;
-const courseRoute = (course) => String(course.code || "").trim().toUpperCase() || courseLabel(course);
+const courseRoute = (course) => fullCode(course) || courseLabel(course);
 /** Opened before its assignments arrived: redraw it once they do (or can't). */
 async function fillInWhenLoaded(course, arg, visit) {
   const full = await getCourses().then(
@@ -107,7 +109,7 @@ async function render({ screen, arg }) {
   return ({ courses: renderCourses, profile: renderProfile, dreams: renderDreams, settings: renderSettings })[screen](target);
 }
 const navigate = (screen, arg = "") => { if (!go(screen, arg)) return render({ screen, arg }); };
-window.addEventListener("hashchange", () => { if (!appLocked()) render(parseRoute(location.hash)); });
+
 
 window.AppNav = {
   go: navigate,
@@ -149,12 +151,19 @@ window.addEventListener("resize", () =>
 (async () => {
   // Locked? The lock screen comes first, in the student's own theme, and the
   // app only loads once they unlock — never via the sign-in page.
+  if (!storageAvailable()) {
+    screens.courses.textContent = "Allow site storage in your browser and reload to open the dashboard.";
+    tabbar.classList.add("hidden");
+    return;
+  }
+  clearLegacyPasswords();
   applyStoredTheme();
   initMotion();
   registerServiceWorker();
   await gateApp();
   if (!requireLogin()) return;
   watchAppLock();
+  window.addEventListener("hashchange", () => { if (!appLocked()) render(parseRoute(location.hash)); });
   initGlass();
   initHaptics();
   startNotificationChecks();
