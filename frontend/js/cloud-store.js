@@ -9,7 +9,7 @@
 // ============================================================================
 
 import { requestSignal } from "./request-signal.js";
-import { sessionToken, getCourses, workerUrl, loginScope } from "./ta-client.js";
+import { sessionToken, deletionToken, getCourses, workerUrl, loginScope } from "./ta-client.js";
 import { preferences, savePreferences } from "./personalization.js";
 
 const emit = (state) => typeof window !== "undefined" && window.dispatchEvent(new CustomEvent("ta:cloud", { detail: { state } }));
@@ -27,9 +27,13 @@ async function send(method, body, path, account) {
   for (let attempt = 0; attempt < 2 && active(); attempt++) {
     let token = sessionToken();
     if (!token || attempt) {
-      await getCourses({ refresh: true }).catch(() => {});
+      if (method === "DELETE") {
+        token = await deletionToken().catch(() => "");
+      } else {
+        await getCourses({ refresh: true }).catch(() => {});
+        token = sessionToken();
+      }
       if (!active()) return null;
-      token = sessionToken();
     }
     if (!token) return null;
     try {

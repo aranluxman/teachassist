@@ -1,6 +1,6 @@
 import { createTeachAssistSession, TeachAssistError, extractCookies } from "./teachassist-session.js";
 import { issueSession, subjectFor } from "./session.js";
-import { sealCredential, openCredentialBox, loginRevoked } from "./vault.js";
+import { sealCredential, openCredentialBox, loginRevoked, newLoginId } from "./vault.js";
 import { sessionKeys, vaultKeys, idKey } from "./keys.js";
 import { readJson } from "./request-json.js";
 /**
@@ -290,11 +290,12 @@ export default {
       // Only the owner GET/cron writes the shared owner cache. Student responses
       // are returned directly and are never stored in that cache.
       if (request.method === "GET") storeMarks(env, ctx, out);
-      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username)) : "";
+      const loginId = publicSignIn ? creds?.loginId || newLoginId() : "";
+      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username), loginId) : "";
       // A fresh sealed credential on every student sign-in, so its 90 days
       // restart each time the student uses the app, up to 180 days after the
       // password was last typed.
-      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, creds.loginId) : "";
+      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, loginId) : "";
       return json(out, 200, {
         ...(session ? { "X-TeachAssist-Session": session } : {}),
         ...(cred ? { "X-TeachAssist-Cred": cred } : {}),

@@ -35,6 +35,8 @@ try {
   assert.equal(refreshed.status, 200, 'a saved login refreshes');
   const id = (await openCredentialBox('k1', '111', first.cred)).loginId;
   assert.match(id, /^[a-f0-9]{24}$/);
+  assert.equal((await readSession(first.session, 'k1')).loginId, id);
+  assert.equal((await readSession(refreshed.session, 'k1')).loginId, id);
   assert.equal((await openCredentialBox('k1', '111', refreshed.cred)).loginId, id, 'refreshes keep the login id');
 
   const other = await signIn(mf, '222', { password: 'correct' });

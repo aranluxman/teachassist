@@ -11,7 +11,7 @@
 
 import { readJson } from './request-json.js';
 import { readSessionWith } from './session.js';
-import { sessionKeys } from './keys.js';
+import { sessionKeys, studentSession } from './keys.js';
 
 const MAX_MARKS_JSON = 300000;
 const MAX_BODY = 60000;
@@ -162,7 +162,7 @@ export function mergeMarks(fresh, saved) {
  * is returned unchanged. `preload` is that student's row already on its way:
  * a promise of { subject, ok, row }, used only if it is the signed-in student's.
  */
-export async function withSavedMarks(response, env, ctx, preload = null) {
+export async function withSavedMarks(response, env, ctx, preload = null, quick = false) {
   try {
     if (!storeConfigured(env) || !response.ok) return response;
     const token = response.headers.get('X-TeachAssist-Session');
@@ -174,7 +174,7 @@ export async function withSavedMarks(response, env, ctx, preload = null) {
     const { ok, row } = early?.subject === session.subject ? early : await readRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
     // A quick sign-in has no assignments yet: never a copy worth saving.
-    const partial = fresh.some((c) => c?.evaluationsPending);
+    const partial = quick || fresh.some((c) => c?.evaluationsPending);
     // Couldn't read the saved marks: saving now could wipe marks TeachAssist no
     // longer shows. The next sign-in that can read them saves instead.
     if (ok && !partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
@@ -223,8 +223,8 @@ export function cleanGoals(list) {
  */
 export async function handleStore(request, env) {
   if (!storeConfigured(env)) return json({ error: 'Cloud saving is not set up on this site yet.', configured: false }, 503);
-  const token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json({ error: 'Your session expired. Refresh your courses, then retry.' }, 401);
 
   if (request.method === 'GET') {

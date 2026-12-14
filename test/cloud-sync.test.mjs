@@ -112,3 +112,19 @@ test("deletion drains the current write and cancels later notes and goals saves"
   assert.equal(await request("PUT", { notes: [] }, "/api/notes"), null);
   assert.deepEqual(sent, ["PUT", "DELETE"]);
 });
+
+test("deleting with an expired session performs a read-only quick refresh", async () => {
+  const methods = [];
+  globalThis.fetch = async (url, init) => {
+    methods.push(init.method);
+    if (methods.length === 1) return Response.json({}, { status: 401 });
+    if (init.method === "POST") {
+      assert.equal(JSON.parse(init.body).quick, true);
+      return Response.json([], { headers: { "X-TeachAssist-Session": "refreshed" } });
+    }
+    assert.equal(init.headers.Authorization, "Bearer refreshed");
+    return Response.json({ deleted: true });
+  };
+  assert.equal(await deleteCloudData(), true);
+  assert.deepEqual(methods, ["DELETE", "POST", "DELETE"]);
+});

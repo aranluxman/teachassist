@@ -12,21 +12,22 @@ export async function subjectFor(secret, studentId) {
   if (!secret || !studentId) return '';
   return hex(await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(`student:${studentId}`))).slice(0, 16);
 }
-export async function issueSession(secret, now = Date.now(), subject = '') {
+export async function issueSession(secret, now = Date.now(), subject = "", loginId = "") {
   if (!secret) return '';
   const sub = /^[a-f0-9]{16}$/.test(subject) ? `.${subject}` : '';
-  const payload = `${Math.floor(now / 1000) + 3600}.${crypto.randomUUID()}${sub}`;
+  const login = sub && /^[a-f0-9]{24}$/.test(loginId) ? `.${loginId}` : "";
+  const payload = `${Math.floor(now / 1000) + 3600}.${crypto.randomUUID()}${sub}${login}`;
   return `${payload}.${hex(await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(payload)))}`;
 }
-/** The verified session ({ subject }) or null when missing, expired or forged. */
+/** The verified session ({ subject, loginId }) or null when missing, expired or forged. */
 export async function readSession(token, secret, now = Date.now()) {
   if (!secret || typeof token !== 'string') return null;
-  const parts = token.match(/^(\d+)\.([a-f0-9-]{36})(?:\.([a-f0-9]{16}))?\.([a-f0-9]{64})$/);
+  const parts = token.match(/^(\d+)\.([a-f0-9-]{36})(?:\.([a-f0-9]{16})(?:\.([a-f0-9]{24}))?)?\.([a-f0-9]{64})$/);
   if (!parts || +parts[1] <= Math.floor(now / 1000)) return null;
-  const payload = `${parts[1]}.${parts[2]}${parts[3] ? `.${parts[3]}` : ''}`;
-  const signature = Uint8Array.from(parts[4].match(/../g), h => parseInt(h, 16));
+  const payload = token.slice(0, token.lastIndexOf("."));
+  const signature = Uint8Array.from(parts[5].match(/../g), h => parseInt(h, 16));
   const ok = await crypto.subtle.verify('HMAC', await key(secret), signature, encoder.encode(payload));
-  return ok ? { subject: parts[3] || '' } : null;
+  return ok ? { subject: parts[3] || "", loginId: parts[4] || "" } : null;
 }
 /** readSession against several keys (current one first, then fallbacks). */
 export async function readSessionWith(token, secrets, now = Date.now()) {

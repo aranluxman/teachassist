@@ -22,8 +22,7 @@ const studentNumberIn = (body) => {
 };
 
 /** The student number of a password sign-in (else ''). */
-async function passwordSignIn(request) {
-  const body = await peekJson(request);
+function passwordSignIn(body) {
   return typeof body?.password === 'string' && body.password ? studentNumberIn(body) : '';
 }
 
@@ -115,7 +114,8 @@ export default {
     if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
 
     // Limit wrong-password attempts so the site can't be used to guess passwords.
-    const student = await passwordSignIn(request);
+    const signInBody = await peekJson(request);
+    const student = passwordSignIn(signInBody);
     const address = request.headers.get('CF-Connecting-IP') || '';
     if (student && await loginBlocked(env.CHAT_LIMITS, student, address)) {
       return json({ error: 'Too many wrong passwords. For your account\'s safety, wait an hour, then try again.', code: 'TA_TOO_MANY_ATTEMPTS' }, 429);
@@ -152,6 +152,6 @@ export default {
     }
     // Keep each student's last recorded marks in Supabase and fall back to them
     // when TeachAssist comes back empty.
-    return url.pathname === '/api/marks' ? withSavedMarks(result, env, ctx, preload) : result;
+    return url.pathname === '/api/marks' ? withSavedMarks(result, env, ctx, preload, signInBody?.quick === true) : result;
   },
 };

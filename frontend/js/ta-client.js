@@ -349,6 +349,14 @@ async function postMarks(username, secret) {
   };
 }
 
+/** A deletion retry must not start a background marks backup of its own. */
+export async function deletionToken() {
+  if (isDemo() || !isLoggedIn()) return "";
+  const scope = loginScope();
+  const result = await postMarks(studentNumber(), { cred: sealedCred(), quick: true });
+  return scope === loginScope() && isLoggedIn() ? result.token || "" : "";
+}
+
 export function resetSignInService() {
   localStorage.removeItem(LS.url);
   localStorage.removeItem("ta_api_key");

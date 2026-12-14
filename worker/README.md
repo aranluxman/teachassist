@@ -276,4 +276,12 @@ Pages project settings (Settings → Variables and Secrets). Add every key as a 
 
 **Locking the database functions:** once `/api/status` on the live site shows `"SUPABASE_KEY_TYPE": "secret"`, run `supabase/lock-functions.sql` in the Supabase SQL editor. Running it earlier stops cloud saving until the secret key is set.
 
-**Sign-out:** `POST /api/signout` with `{ username, cred }` cancels that saved login (every copy of the box) by putting its login id on the revoked list in `CHAT_LIMITS`. The app calls it when a student taps Sign Out.
+**Sign-out and session expiry**
+
+Bind `CHAT_LIMITS` to KV for persistent cancellation. When the browser
+successfully sends `POST /api/signout`, the Worker records the random login ID
+for up to 181 days. The same ID is signed into new one-hour tokens. Backup,
+notes, calendar and assistant requests check that login. Other logins on
+other devices are independent. Older tokens refresh the next time they are
+used. Sign-out clears the local login even when offline. Server cancellation
+depends on connectivity, KV availability and propagation.

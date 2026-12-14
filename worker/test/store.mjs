@@ -179,6 +179,7 @@ const upstream = async (request) => {
 const base = 'https://teachassist.pages.dev';
 const mf = new Miniflare({
   modules: true, script, compatibilityDate: '2025-09-01',
+  kvNamespaces: ['CHAT_LIMITS'],
   serviceBindings: { ASSETS: () => new Response('asset') }, outboundService: upstream,
   bindings: { API_KEY: 'server-secret', NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SERVICE_KEY: 'sb_secret_test' },
 });
@@ -283,6 +284,20 @@ try {
   supabaseDown = true;
   assert.deepEqual((await (await savedMarks({ username: '111', cred: cred111 })).json()).courses, [], 'Supabase down: nothing saved, no error');
   supabaseDown = false;
+
+  // Retire the issued session and its renewals with this login. Another
+  // login by the same student must keep working.
+  const signedOut = await signIn('111');
+  const sameStudent = await signIn('111');
+  const signout = await mf.dispatchFetch(base + '/api/signout', {
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ username: '111', cred: signedOut.res.headers.get('X-TeachAssist-Cred') }),
+  });
+  assert.equal(signout.status, 204);
+  assert.equal((await store(signedOut.token)).status, 401);
+  assert.equal((await store(sameStudent.token)).status, 200);
+  assert.equal((await store(await issueSession('server-secret', Date.now(), subject))).status, 401,
+    'an older token must refresh to obtain a login-bound session');
 
   // Dreams + goals round trip, scoped to the student.
   const { token } = await signIn('111');

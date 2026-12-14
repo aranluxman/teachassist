@@ -8,8 +8,7 @@
 // ta_notes_save (supabase/notes.sql). Every field is checked here first.
 // ============================================================================
 
-import { readSessionWith } from './session.js';
-import { sessionKeys } from './keys.js';
+import { studentSession } from './keys.js';
 import { readJson } from './request-json.js';
 import { rpc, storeConfigured } from './store.js';
 
@@ -69,8 +68,8 @@ export function cleanNotebooks(list) {
 
 export async function handleNotes(request, env) {
   if (!storeConfigured(env)) return json({ error: 'Cloud saving is not set up on this site yet.', configured: false }, 503);
-  const token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json({ error: 'Your session expired. Refresh your courses, then retry.' }, 401);
 
   if (request.method === 'GET') {

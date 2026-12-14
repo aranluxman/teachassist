@@ -353,20 +353,21 @@ async function subjectFor(secret, studentId) {
   if (!secret || !studentId) return "";
   return hex(await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(`student:${studentId}`))).slice(0, 16);
 }
-async function issueSession(secret, now = Date.now(), subject = "") {
+async function issueSession(secret, now = Date.now(), subject = "", loginId = "") {
   if (!secret) return "";
   const sub = /^[a-f0-9]{16}$/.test(subject) ? `.${subject}` : "";
-  const payload = `${Math.floor(now / 1e3) + 3600}.${crypto.randomUUID()}${sub}`;
+  const login = sub && /^[a-f0-9]{24}$/.test(loginId) ? `.${loginId}` : "";
+  const payload = `${Math.floor(now / 1e3) + 3600}.${crypto.randomUUID()}${sub}${login}`;
   return `${payload}.${hex(await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(payload)))}`;
 }
 async function readSession(token, secret, now = Date.now()) {
   if (!secret || typeof token !== "string") return null;
-  const parts = token.match(/^(\d+)\.([a-f0-9-]{36})(?:\.([a-f0-9]{16}))?\.([a-f0-9]{64})$/);
+  const parts = token.match(/^(\d+)\.([a-f0-9-]{36})(?:\.([a-f0-9]{16})(?:\.([a-f0-9]{24}))?)?\.([a-f0-9]{64})$/);
   if (!parts || +parts[1] <= Math.floor(now / 1e3)) return null;
-  const payload = `${parts[1]}.${parts[2]}${parts[3] ? `.${parts[3]}` : ""}`;
-  const signature = Uint8Array.from(parts[4].match(/../g), (h) => parseInt(h, 16));
+  const payload = token.slice(0, token.lastIndexOf("."));
+  const signature = Uint8Array.from(parts[5].match(/../g), (h) => parseInt(h, 16));
   const ok = await crypto.subtle.verify("HMAC", await key(secret), signature, encoder.encode(payload));
-  return ok ? { subject: parts[3] || "" } : null;
+  return ok ? { subject: parts[3] || "", loginId: parts[4] || "" } : null;
 }
 async function readSessionWith(token, secrets, now = Date.now()) {
   for (const secret of secrets) {
@@ -450,6 +451,16 @@ var distinct = (...keys2) => [...new Set(keys2.filter(Boolean))];
 var sessionKeys = (env) => distinct(env.SESSION_SECRET, env.API_KEY);
 var vaultKeys = (env) => distinct(env.VAULT_SECRET, env.API_KEY);
 var idKey = (env) => env.API_KEY || "";
+async function studentSession(request, env) {
+  const token = request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  const session = await readSessionWith(token, sessionKeys(env));
+  if (!session?.subject || !session.loginId) return null;
+  try {
+    return await loginRevoked(env.CHAT_LIMITS, session.loginId) ? null : session;
+  } catch {
+    return { unavailable: true };
+  }
+}
 
 // worker/src/request-json.js
 async function readJson(request, limit) {
@@ -660,8 +671,9 @@ var index_default = {
       }
       const out = await scrapeMarks(env, creds, { quick });
       if (request.method === "GET") storeMarks(env, ctx, out);
-      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username)) : "";
-      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, creds.loginId) : "";
+      const loginId = publicSignIn ? creds?.loginId || newLoginId() : "";
+      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username), loginId) : "";
+      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, loginId) : "";
       return json(out, 200, {
         ...session ? { "X-TeachAssist-Session": session } : {},
         ...cred ? { "X-TeachAssist-Cred": cred } : {}
@@ -1194,7 +1206,7 @@ function mergeMarks(fresh, saved) {
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
   return { courses: [...courses, ...gone], stale: false };
 }
-async function withSavedMarks(response, env, ctx, preload = null) {
+async function withSavedMarks(response, env, ctx, preload = null, quick = false) {
   try {
     if (!storeConfigured(env) || !response.ok) return response;
     const token = response.headers.get("X-TeachAssist-Session");
@@ -1205,7 +1217,7 @@ async function withSavedMarks(response, env, ctx, preload = null) {
     const early = await preload;
     const { ok, row } = early?.subject === session.subject ? early : await readRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
-    const partial = fresh.some((c) => c?.evaluationsPending);
+    const partial = quick || fresh.some((c) => c?.evaluationsPending);
     if (ok && !partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
       ctx?.waitUntil?.(saveRow(env, session.subject, { marks: courses, marks_at: (/* @__PURE__ */ new Date()).toISOString() }));
     }
@@ -1252,8 +1264,8 @@ function cleanGoals(list) {
 }
 async function handleStore(request, env) {
   if (!storeConfigured(env)) return json2({ error: "Cloud saving is not set up on this site yet.", configured: false }, 503);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json2({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json2({ error: "Your session expired. Refresh your courses, then retry." }, 401);
   if (request.method === "GET") {
     const { ok: ok2, row } = await readRow(env, session.subject);
@@ -1332,8 +1344,8 @@ function cleanNotebooks(list) {
 }
 async function handleNotes(request, env) {
   if (!storeConfigured(env)) return json3({ error: "Cloud saving is not set up on this site yet.", configured: false }, 503);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json3({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json3({ error: "Your session expired. Refresh your courses, then retry." }, 401);
   if (request.method === "GET") {
     try {
@@ -1532,8 +1544,8 @@ async function handleChat(request, env) {
 async function chat(request, env) {
   if (request.method !== "POST") return json4({ error: "Use POST." }, 405);
   if (!chatConfigured(env)) return json4({ error: "The AI assistant is not set up on this site yet.", configured: false }, 503);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json4({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json4({ error: "Your session expired. Refresh your courses, then try again." }, 401);
   let body;
   try {
@@ -1617,8 +1629,7 @@ var studentNumberIn = (body) => {
   const username = typeof body?.username === "string" ? body.username.trim() : "";
   return /^\d{1,20}$/.test(username) ? username : "";
 };
-async function passwordSignIn(request) {
-  const body = await peekJson(request);
+function passwordSignIn(body) {
   return typeof body?.password === "string" && body.password ? studentNumberIn(body) : "";
 }
 async function signOut(request, env) {
@@ -1685,7 +1696,8 @@ var pages_default = {
       return json5({ error: "Not found." }, 404);
     }
     if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
-    const student = await passwordSignIn(request);
+    const signInBody = await peekJson(request);
+    const student = passwordSignIn(signInBody);
     const address = request.headers.get("CF-Connecting-IP") || "";
     if (student && await loginBlocked(env.CHAT_LIMITS, student, address)) {
       return json5({ error: "Too many wrong passwords. For your account's safety, wait an hour, then try again.", code: "TA_TOO_MANY_ATTEMPTS" }, 429);
@@ -1714,7 +1726,7 @@ var pages_default = {
       if (ctx?.waitUntil) ctx.waitUntil(counted);
       else await counted;
     }
-    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload) : result;
+    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload, signInBody?.quick === true) : result;
   }
 };
 export {
