@@ -44,19 +44,16 @@ const timeText = (t) => {
   return new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 };
 
-let courseCache = null;
 async function courseOptions() {
-  if (courseCache) return courseCache;
   try {
     let courses = await getCourses();
     if (preferences().currentTermOnly) courses = splitByTerm(courses).current;
-    courseCache = courses.map((c) => ({ code: c.code, title: courseTitle(c) }));
-  } catch { courseCache = []; }
-  return courseCache;
+    return courses.map((c) => ({ code: c.code, title: courseTitle(c) }));
+  } catch { return []; }
 }
 
 /** Render the planner into the Guidance screen. */
-export async function renderCalendar(container) {
+export async function renderCalendar(container, signal) {
   container.innerHTML = "";
   const nav = el(`<div class="detail-nav"><button class="back-btn">Guidance</button><div class="detail-titlewrap"><div class="detail-title">Calendar</div><div class="detail-subtitle">Tests, assignments and due dates</div></div><div></div></div>`);
   nav.querySelector(".back-btn").onclick = () => window.AppNav.toGuidance();
@@ -291,6 +288,7 @@ export async function renderCalendar(container) {
     const existing = id ? getEvent(id) : null;
     const e = existing || { type, date: date || (ui.tab === "calendar" && ui.cursor && isoDay(ui.cursor) > today ? isoDay(ui.cursor) : today), title: "", time: "", course: "", notes: "", done: false };
     const courses = await courseOptions();
+    if (signal?.aborted || !app.isConnected) return;
     const form = el(`<form class="cal-form" novalidate>
       <fieldset class="cal-types"><legend>Type</legend>
         ${Object.entries(EVENT_TYPES).map(([k, v]) => `<label class="cal-type" style="--c:${v.color}"><input type="radio" name="type" value="${k}" ${typeOf(e.type) === k ? "checked" : ""}><span>${I[k]}${escapeHtml(v.label)}</span></label>`).join("")}
@@ -323,10 +321,17 @@ export async function renderCalendar(container) {
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const err = form.querySelector(".cal-error");
-      const saved = saveEvent({
-        id: existing?.id, title: f.title.value, type: f.type.value, date: f.date.value, time: f.time.value,
-        course: f.course.value, notes: f.notes.value, done: existing ? f.done.checked : false,
-      });
+      let saved;
+      try {
+        saved = saveEvent({
+          id: existing?.id, title: f.title.value, type: f.type.value, date: f.date.value, time: f.time.value,
+          course: f.course.value, notes: f.notes.value, done: existing ? f.done.checked : false,
+        });
+      } catch {
+        err.hidden = false;
+        err.textContent = "Couldn't save the event. Check your browser storage and try again.";
+        return;
+      }
       if (!saved) {
         err.hidden = false;
         err.textContent = !f.title.value.trim() ? "Give it a title." : "Pick a date.";
@@ -340,7 +345,13 @@ export async function renderCalendar(container) {
     });
     form.querySelector("[data-delete]")?.addEventListener("click", () => {
       if (!confirm(`Delete "${existing.title}"?`)) return;
-      deleteEvent(existing.id);
+      try { deleteEvent(existing.id); }
+      catch {
+        const err = form.querySelector(".cal-error");
+        err.hidden = false;
+        err.textContent = "Couldn't delete the event on this device. Please try again.";
+        return;
+      }
       closeSheet();
       draw();
     });
@@ -360,17 +371,14 @@ export async function renderCalendar(container) {
     if (want && "Notification" in window && Notification.permission === "default") {
       try { await Notification.requestPermission(); } catch { /* older browsers */ }
     }
-    saveCalendarSettings({ push: want });
+    if (signal?.aborted) return;
+    saveCalendarSettings({ push: want && pushAllowed() });
     drawSettings();
   };
 
   // Redraw when another tab (or the cloud) changes events.
   const onChange = () => { if (container.isConnected && app.isConnected) draw(); };
-  window.addEventListener("ta:calendar", onChange);
-  const stop = new MutationObserver(() => {
-    if (!app.isConnected) { window.removeEventListener("ta:calendar", onChange); stop.disconnect(); }
-  });
-  stop.observe(container, { childList: true });
+  window.addEventListener("ta:calendar", onChange, { signal });
 
   draw();
   void syncCalendar();

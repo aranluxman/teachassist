@@ -182,17 +182,29 @@ export function openSheet(title, bodyNode, options = {}) {
   const named = options.labelledBy && bodyNode.querySelector?.(`#${options.labelledBy}`);
   if (named) sheet.setAttribute("aria-labelledby", options.labelledBy);
   sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeSheet));
+  const background = [document.querySelector(".shell"), document.getElementById("notice")].filter(node => node && !node.inert);
+  for (const node of background) node.inert = true;
   root.appendChild(backdrop);
-  requestAnimationFrame(() => backdrop.classList.add("show"));
+  requestAnimationFrame(() => { if (activeSheet === backdrop) backdrop.classList.add("show"); });
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) closeSheet();
   });
   const onKeyDown = (e) => {
-    if (e.key === "Escape") closeSheet();
+    if (e.key === "Escape") { e.preventDefault(); closeSheet(); return; }
+    if (e.key !== "Tab" || activeSheet !== backdrop) return;
+    const focusable = [...sheet.querySelectorAll('button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]')]
+      .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length && !node.closest("[inert]"));
+    const first = focusable[0], last = focusable.at(-1);
+    const focused = document.activeElement;
+    if (!first || focused === sheet || !sheet.contains(focused) || focused === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first)?.focus();
+    }
   };
   document.addEventListener("keydown", onKeyDown);
   activeSheetCleanup = () => {
     document.removeEventListener("keydown", onKeyDown);
+    for (const node of background) node.inert = false;
     options.onClose?.();
     if (opener?.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
   };
@@ -200,7 +212,7 @@ export function openSheet(title, bodyNode, options = {}) {
   dragToDismiss(sheet);
   // Move focus into the dialog (not onto a button, which would draw a ring).
   sheet.tabIndex = -1;
-  requestAnimationFrame(() => sheet.focus({ preventScroll: true }));
+  requestAnimationFrame(() => { if (activeSheet === backdrop && !sheet.contains(document.activeElement)) sheet.focus({ preventScroll: true }); });
   return { close: closeSheet, sheet };
 }
 
@@ -256,8 +268,10 @@ export function closeSheet() {
   if (!activeSheet) return;
   const backdrop = activeSheet;
   activeSheet = null;
-  activeSheetCleanup?.();
+  const cleanup = activeSheetCleanup;
   activeSheetCleanup = null;
+  backdrop.inert = true;
+  cleanup?.();
   backdrop.classList.remove("show");
   setTimeout(() => backdrop.remove(), 260);
 }

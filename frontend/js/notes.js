@@ -9,7 +9,7 @@
 
 import { el, escapeHtml, openSheet, closeSheet, courseLabel, courseTitle } from "./courses.js";
 import { GLYPHS } from "./ui-kit.js";
-import { getCourses, isDemo } from "./ta-client.js";
+import { getCourses, isDemo, loginScope } from "./ta-client.js";
 import { preferences } from "./personalization.js";
 import { splitByTerm } from "./term.js";
 import { todaysClasses } from "./schedule.js";
@@ -122,14 +122,15 @@ async function courseList() {
 }
 
 // ── The screen ─────────────────────────────────────────────────────────────
-export async function renderNotes(container) {
+export async function renderNotes(container, signal) {
+  const account = loginScope();
   container.innerHTML = "";
   const nav = el(`<div class="detail-nav"><button class="back-btn">Guidance</button><div class="detail-titlewrap"><div class="detail-title">Notes</div><div class="detail-subtitle">Saved as you type</div></div><div></div></div>`);
   nav.querySelector(".back-btn").onclick = () => window.AppNav.toGuidance();
   container.append(nav);
 
   const courses = await courseList();
-  if (!container.isConnected) return;
+  if (signal?.aborted || account !== loginScope() || !nav.isConnected) return;
   ensureNotebooks(courses);
 
   const app = el(`<div class="nb-app" data-view="list">
@@ -290,6 +291,7 @@ export async function renderNotes(container) {
   // ── Middle: the editor ───────────────────────────────────────────────────
   const editor = app.querySelector(".nb-editor");
   let saveTimer = null;
+  let dirty = false;
   let current = null; // the note being edited
 
   const status = (text) => {
@@ -297,13 +299,14 @@ export async function renderNotes(container) {
     if (s) s.textContent = text;
   };
   const flush = () => {
-    if (!current) return;
     clearTimeout(saveTimer);
+    if (!current || !dirty || account !== loginScope()) return;
     const body = editor.querySelector(".nb-body");
     const title = editor.querySelector(".nb-title");
     if (!body || !title) return;
     try {
       current = saveNote({ ...current, title: title.value.trim(), body: sanitizeNote(body.innerHTML) });
+      dirty = false;
       status(isDemo() ? "Saved on this device" : "Saved automatically");
     } catch {
       status("Couldn't save: this device's storage is full");
@@ -312,6 +315,7 @@ export async function renderNotes(container) {
     drawList();
   };
   const changed = () => {
+    dirty = true;
     status("Saving…");
     editor.querySelector(".nb-words").textContent = `Word count: ${wordCount(editor.querySelector(".nb-body").innerHTML)}`;
     clearTimeout(saveTimer);
@@ -319,6 +323,8 @@ export async function renderNotes(container) {
   };
 
   const emptyEditor = () => {
+    clearTimeout(saveTimer);
+    dirty = false;
     current = null;
     ui.noteId = null;
     editor.innerHTML = `<div class="nb-blank">${I.leaf}<h2>Pick a note, or start a new one</h2><p class="muted">Notes save as you type. They're kept on this device and backed up to your account.</p><button type="button" class="btn" data-new>${I.plus.replace("<svg", '<svg width="18" height="18"')}New note</button></div>`;
@@ -352,7 +358,8 @@ export async function renderNotes(container) {
   const insertHtml = (html) => exec("insertHTML", html);
 
   function openNote(id) {
-    if (current && current.id !== id) flush();
+    if (current) flush();
+    if (dirty) return;
     const note = getNote(id);
     if (!note) return emptyEditor();
     current = note;
@@ -398,6 +405,7 @@ export async function renderNotes(container) {
     editor.querySelector(".nb-words").textContent = `Word count: ${wordCount(note.body)}`;
     drawMeta();
     title.addEventListener("input", changed);
+    title.addEventListener("blur", flush);
     title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); body.focus(); } });
     body.addEventListener("input", changed);
     body.addEventListener("blur", flush);
@@ -444,6 +452,7 @@ export async function renderNotes(container) {
 
   function newNote(extra = {}) {
     if (current) flush();
+    if (dirty) return;
     const notebook = !["all", "favourites"].includes(ui.book) ? ui.book : "general";
     const book = bookOf(notebook);
     const note = saveNote({ id: newId(), notebook, course: book.course || "", title: "", body: "", ...extra });
@@ -573,6 +582,7 @@ export async function renderNotes(container) {
   let classes = [];
   try { classes = await todaysClasses((await getCourses().catch(() => [])).filter((c) => !preferences().currentTermOnly || splitByTerm([c]).current.length)); }
   catch { classes = []; }
+  if (signal?.aborted || account !== loginScope() || !app.isConnected) return;
   const colourFor = (code) => books().find((b) => b.course === code)?.color || "#64748b";
   const classList = app.querySelector(".nb-classes");
   classList.replaceChildren(...(classes.length ? classes.map((c) => {
@@ -603,15 +613,21 @@ export async function renderNotes(container) {
     if (first) openNote(first.id);
   }
   syncNotes().then((changedRemote) => {
-    if (!changedRemote || !container.isConnected) return;
+    if (!changedRemote || signal?.aborted || !app.isConnected || account !== loginScope()) return;
+    if (current && !dirty) {
+      const latest = getNote(current.id);
+      if (!latest) emptyEditor();
+      else if (latest.updatedAt !== current.updatedAt) openNote(latest.id);
+    }
     drawAll();
   });
   const onCloud = (e) => {
-    if (!container.isConnected) return window.removeEventListener("ta:notes", onCloud);
+    if (signal?.aborted || !app.isConnected || dirty) return;
     if (!current) return;
     if (e.detail.state === "offline") status("Saved on this device · backup will retry");
     else if (e.detail.state === "saved") status("Saved automatically");
   };
-  window.addEventListener("ta:notes", onCloud);
-  window.addEventListener("pagehide", flush, { once: true });
+  window.addEventListener("ta:notes", onCloud, { signal });
+  window.addEventListener("pagehide", flush, { signal });
+  signal?.addEventListener("abort", flush, { once: true });
 }

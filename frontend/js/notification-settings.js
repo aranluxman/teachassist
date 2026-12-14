@@ -5,7 +5,7 @@ import { GLYPHS } from './ui-kit.js';
 const ROWS = [
   ['marks', 'Mark change alerts', 'Notify me when a refresh finds a changed or newly available mark.'],
   ['belowGoal', 'Below my goal alerts', 'Notify me when a course drops under the goal I set in Dreams.'],
-  ['private', 'Hide marks in notifications', 'Keep course names and grade values out of notifications.'],
+  ['private', 'Private notifications', 'Hide course names, marks and calendar titles in device notifications.'],
   ['unavailable', 'Alert when marks become unavailable', 'Notify me if a previously visible mark is no longer returned. This does not confirm a teacher hid it.'],
 ];
 const LABELS = { marks: 'Mark changes', belowGoal: 'Below goal', unavailable: 'Unavailable marks', unchanged: 'No-change', quiet: 'Quiet hours' };

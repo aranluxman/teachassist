@@ -227,9 +227,10 @@ function mySchoolRow(school) {
 }
 
 /** Render the Guidance screen. */
-export async function renderGuidance(container) {
+export async function renderGuidance(container, signal) {
   container.innerHTML = "";
   const school = await mySchool().catch(() => null);
+  if (signal?.aborted) return;
 
   const hub = el(`<div class="gh-hub"></div>`);
   // Tools grouped by purpose (School · Planning), then GPA, with Notes and

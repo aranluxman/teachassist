@@ -5,7 +5,7 @@ import { registerServiceWorker } from "./install.js";
 import { renderProfile } from "./profile.js";
 import { startNotificationChecks } from "./notifications.js";
 import { requireLogin, getCourses, clearLegacyPasswords } from "./ta-client.js";
-import { renderCourses, courseLabel, withoutPending } from "./courses.js";
+import { renderCourses, courseLabel, withoutPending, closeSheet } from "./courses.js";
 import { renderSchoolMap } from "./schools.js";
 import { renderVolunteer } from "./volunteer.js";
 import { renderNotes } from "./notes.js";
@@ -65,6 +65,7 @@ function showScreen(name) {
 // changes the hash; the hashchange handler does the rendering.
 let pendingCourse = null;
 let navigation = 0;
+let view = null;
 const courseRoute = (course) => fullCode(course) || courseLabel(course);
 /** Opened before its assignments arrived: redraw it once they do (or can't). */
 async function fillInWhenLoaded(course, arg, visit) {
@@ -77,6 +78,10 @@ async function fillInWhenLoaded(course, arg, visit) {
 }
 async function render({ screen, arg }) {
   const visit = ++navigation;
+  closeSheet();
+  view?.abort();
+  view = new AbortController();
+  const { signal } = view;
   const selected = pendingCourse;
   pendingCourse = null;
   if (screen === "course") {
@@ -96,14 +101,14 @@ async function render({ screen, arg }) {
   showScreen(screen);
   const target = screens[screen];
   // First visit to a tab: fireworks and stars, once.
-  if (["courses", "guidance", "dreams", "settings"].includes(screen) && !arg) setTimeout(() => playIntro(screen), 250);
+  if (["courses", "guidance", "dreams", "settings"].includes(screen) && !arg) setTimeout(() => { if (!signal.aborted) playIntro(screen); }, 250);
   if (screen === "guidance") {
-    if (arg === "map") return renderSchoolMap(target);
+    if (arg === "map") return renderSchoolMap(target, signal);
     if (arg === "volunteer") return renderVolunteer(target);
-    if (arg === "notes") return renderNotes(target);
-    if (arg === "calendar") return renderCalendar(target);
-    if (arg === "assistant") return renderAssistant(target);
-    return renderGuidance(target);
+    if (arg === "notes") return renderNotes(target, signal);
+    if (arg === "calendar") return renderCalendar(target, signal);
+    if (arg === "assistant") return renderAssistant(target, signal);
+    return renderGuidance(target, signal);
   }
   if (screen === "settings" && arg) return renderSettingsPage(target, arg);
   return ({ courses: renderCourses, profile: renderProfile, dreams: renderDreams, settings: renderSettings })[screen](target);
@@ -163,6 +168,7 @@ window.addEventListener("resize", () =>
   await gateApp();
   if (!requireLogin()) return;
   watchAppLock();
+  window.addEventListener("ta:lock", closeSheet);
   window.addEventListener("hashchange", () => { if (!appLocked()) render(parseRoute(location.hash)); });
   initGlass();
   initHaptics();

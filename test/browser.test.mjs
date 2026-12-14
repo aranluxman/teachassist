@@ -97,8 +97,11 @@ async function connect(t, binary, options) {
     await send(element + "/click");
   };
   const type = async (css, text) => send(await find(css) + "/value", { text });
+  const key = (value) => send("/actions", { actions: [{
+    type: "key", id: "keyboard", actions: [{ type: "keyDown", value }, { type: "keyUp", value }],
+  }] });
   const visit = async (url) => { await send("/url", { url }); await send("/frame", { id: 0 }); };
-  return { visit, click, type, find, execute, close: () => call(root, undefined, "DELETE") };
+  return { visit, click, type, key, find, execute, close: () => call(root, undefined, "DELETE") };
 }
 
 for (const [binary, options] of [
@@ -110,7 +113,7 @@ for (const [binary, options] of [
     skip: available ? false : binary + " is not installed", timeout: 120000,
   }, async (t) => {
     const { url, api } = await serve(t);
-    const { visit, click, type, find, execute, close } = await connect(t, binary, options);
+    const { visit, click, type, key, find, execute, close } = await connect(t, binary, options);
     const fits = async (screen) => {
       const [width, content] = await execute("return [innerWidth, document.documentElement.scrollWidth]");
       assert.ok(width <= 390 && content <= width + 1, screen + " width " + content + " for " + width);
@@ -171,8 +174,34 @@ for (const [binary, options] of [
       await fits("Calendar");
       await click(".cal-app [data-add]");
       await find('[role="dialog"]');
-      await click('[role="dialog"] [data-close]');
-      await waitFor(() => execute("return !document.querySelector('[role=dialog]')"), "close sheet");
+      assert.equal(await execute("return document.querySelector('.shell').inert"), true);
+      await key("\uE004"); // Tab
+      assert.equal(await execute("return !!document.activeElement.closest('[role=dialog]')"), true);
+      await key("\uE00C"); // Escape
+      const closed = () => waitFor(() => execute("return !document.querySelector('[role=dialog]')"), "close sheet");
+      await closed();
+      assert.equal(await execute("return document.querySelector('.shell').inert"), false);
+      await click(".cal-app [data-add]");
+      await type("#cal-title", "Fixture");
+      await click('[role="dialog"] [type=submit]');
+      await closed();
+      await waitFor(() => execute("return document.querySelector('.cal-app').innerText.includes('Fixture')"), "new calendar event");
+      await click("#screen-guidance .back-btn");
+      await click(".gh-notes-btn:not(.gh-cal-btn)");
+      await find(".nb-blank");
+      await fits("Notes");
+      await click(".nb-new");
+      await type("#nb-title", "Sample note");
+      await type(".nb-body", "Made up text");
+      await click('#tabbar [data-tab="guidance"]');
+      await click(".gh-notes-btn:not(.gh-cal-btn)");
+      await click(".nb-note");
+      assert.equal(await execute("return document.querySelector('#nb-title').value"), "Sample note");
+      assert.match(await execute("return document.querySelector('.nb-body').innerText"), /Made up text/);
+      await click('#tabbar [data-tab="guidance"]');
+      await click(".gh-choose-school");
+      await find(".school-list button");
+      await fits("School map fallback");
       await click('#tabbar [data-tab="settings"]');
       await find("#screen-settings:not(.hidden) h1");
       await fits("Settings");
