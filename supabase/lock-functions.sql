@@ -1,10 +1,10 @@
 -- Lock ta_load / ta_save to the server's secret key.
--- Run once in the Supabase SQL editor (project hcvjiveloioftozvnbhe),
+-- Run in the Supabase SQL editor after schema.sql,
 -- ONLY after GET /api/status on the live site shows
 --   "SUPABASE_KEY_TYPE": "secret"
 -- Running it earlier stops cloud saving until the secret key is set.
 -- Touches only the two TeachAssist functions; other apps in the project are
--- unaffected. To undo: grant execute ... to anon, authenticated (see git history).
+-- unaffected. Keep browser roles out of these server-only functions.
 
 revoke execute on function public.ta_load(text) from public, anon, authenticated;
 revoke execute on function public.ta_save(text, jsonb, jsonb, jsonb, timestamptz) from public, anon, authenticated;
