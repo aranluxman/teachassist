@@ -126,7 +126,7 @@ function profileCard(school) {
   const card = el(`<section class="gh-glass gh-profile">
     <span class="gh-avatar">${photo ? `<img src="${photo}" alt="">` : HUB_ICONS.person}</span>
     <span class="gh-who"><b>${escapeHtml(name)}</b><small>${escapeHtml(sub)}</small></span>
-    <button type="button" class="gh-pill" data-edit>${HUB_ICONS.pencil}<span>Edit Profile</span>${GLYPHS.chevron}</button>
+    <button type="button" class="gh-pill" data-edit aria-label="Edit Profile">${HUB_ICONS.pencil}<span>Edit Profile</span>${GLYPHS.chevron}</button>
   </section>`);
   card.querySelector("[data-edit]").onclick = () => window.AppNav.toProfile();
   return card;
