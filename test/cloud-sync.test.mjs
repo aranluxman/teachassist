@@ -128,3 +128,38 @@ test("deleting with an expired session performs a read-only quick refresh", asyn
   assert.equal(await deleteCloudData(), true);
   assert.deepEqual(methods, ["DELETE", "POST", "DELETE"]);
 });
+
+test("a new browser waits for saved notebooks and redraws even if only folders changed", async () => {
+  const { ensureNotebooks, readNotes, syncNotes, mergeRemote } = await import("../frontend/js/notes-store.js");
+  ensureNotebooks([{ code: "ENG", title: "English" }]);
+  const initial = readNotes();
+  assert.equal(initial.notebooksDirty, false);
+  assert.equal(initial.notebooksAt, null);
+  const remote = { notebooksAt: "2025-11-01T00:00:00Z", notebooks: [{ id: "review", name: "Review" }], notes: [] };
+  globalThis.fetch = async () => Response.json(remote);
+  assert.equal(await syncNotes(), true);
+  assert.deepEqual(readNotes().notebooks, remote.notebooks);
+  assert.equal(readNotes().notebooksDirty, false);
+  assert.equal(await syncNotes(), false);
+  assert.equal(mergeRemote(initial, { notebooks: null, notes: [] }).notebooksDirty, true);
+});
+
+test("oversized notes stay on the device without blocking the other backups", { timeout: 5000 }, async (t) => {
+  const { saveNote, readNotes, queueSync } = await import("../frontend/js/notes-store.js");
+  saveNote({ id: "too-many-characters", body: "x".repeat(200001) });
+  saveNote({ id: "too-many-bytes", body: "文".repeat(180000) });
+  saveNote({ id: "ordinary", body: "Class notes" });
+  const writes = [];
+  globalThis.fetch = async (_, init) => {
+    writes.push(JSON.parse(init.body));
+    return Response.json({ saved: true });
+  };
+  t.after(() => { delete globalThis.window; });
+  const saved = new Promise(resolve => {
+    globalThis.window = { dispatchEvent: e => { if (e.detail.state === "saved") resolve(); } };
+  });
+  queueSync(0);
+  await saved;
+  assert.deepEqual(writes.flatMap(w => w.notes.map(n => n.id)), ["ordinary"]);
+  assert.deepEqual(readNotes().dirty, ["too-many-characters", "too-many-bytes"]);
+});

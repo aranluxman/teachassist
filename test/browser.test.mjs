@@ -108,7 +108,7 @@ async function connect(t, binary, options) {
     type: "key", id: "keyboard", actions: [{ type: "keyDown", value }, { type: "keyUp", value }],
   }] });
   const visit = async (url) => { await send("/url", { url }); await send("/frame", { id: 0 }); };
-  return { visit, click, type, key, find, execute, close: () => call(root, undefined, "DELETE") };
+  return { visit, click, type, key, find, execute, confirm: () => send("/alert/accept"), close: () => call(root, undefined, "DELETE") };
 }
 
 for (const [binary, options] of [
@@ -120,8 +120,24 @@ for (const [binary, options] of [
     skip: available ? false : binary + " is not installed", timeout: 120000,
   }, async (t) => {
     const { url, api } = await serve(t);
-    const { visit, click, type, key, find, execute, close } = await connect(t, binary, options);
+    const { visit, click, type, key, find, execute, confirm, close } = await connect(t, binary, options);
+    const unnamed = [];
+    const checkLabels = async (screen) => {
+      // Smoke check the rendered controls. This does not replace a screen reader review.
+      const missing = await execute(`
+        const usable = el => el.getClientRects().length && !el.closest("[inert], [aria-hidden=true]") && getComputedStyle(el).visibility === "visible";
+        const named = el => el.getAttribute("aria-label")?.trim() || el.title?.trim()
+          || el.getAttribute("aria-labelledby")?.split(/\\s+/).some(id => document.getElementById(id)?.textContent.trim())
+          || [...(el.labels || [])].some(l => l.textContent.trim())
+          || (el.matches("button,a") && (el.innerText?.trim() || el.querySelector("img[alt]")?.alt.trim()));
+        const controls = [...document.querySelectorAll("button,a[href],input,select,textarea,[contenteditable=true]")];
+        return [...controls.filter(el => !named(el)), ...document.querySelectorAll("img:not([alt])")]
+          .filter(usable).map(el => el.localName + "#" + el.id + "." + el.className);
+      `);
+      unnamed.push(...missing.map(id => screen + " " + id));
+    };
     const fits = async (screen) => {
+      await checkLabels(screen);
       const [width, content] = await execute("return [innerWidth, document.documentElement.scrollWidth]");
       assert.ok(width <= 390 && content <= width + 1, screen + " width " + content + " for " + width);
     };
@@ -162,6 +178,7 @@ for (const [binary, options] of [
       await waitFor(() => execute("return document.querySelector('.g-status')?.textContent.includes('Updated')"), "refresh recovery");
       await click(".course-card");
       await find("#screen-detail:not(.hidden) [data-back]");
+      await fits("Course detail");
       assert.equal(await execute("return location.hash"), "#course/MTH1W1-02");
       await click("#screen-detail [data-back]");
       await find("#screen-courses:not(.hidden) .course-card");
@@ -190,8 +207,16 @@ for (const [binary, options] of [
       await find("#ai-share-input:not(:checked)");
       await click(".ai-app [data-new]");
       await find(".ai-hello");
-      await execute("sessionStorage.clear()");
-      await visit(url);
+      await click('#tabbar [data-tab="settings"]');
+      await click('[data-row="account"]');
+      await find("[data-signout]");
+      await fits("Account");
+      await click("[data-signout]");
+      await confirm();
+      await find("#auth-submit:enabled");
+      assert.equal(await execute("return sessionStorage.getItem('ta_student_number')"), null);
+      assert.equal(await execute("return Object.keys(sessionStorage).some(k => k.startsWith('ta-tools:') || k.startsWith('ta-session:'))"), false);
+      assert.equal(await execute("return localStorage.getItem('ta_student_number')"), null);
       await click("#demo-btn");
       await find("#screen-courses .course-card");
       const before = api.marks;
@@ -206,6 +231,7 @@ for (const [binary, options] of [
       await fits("Calendar");
       await click(".cal-app [data-add]");
       await find('[role="dialog"]');
+      await checkLabels("Add event");
       assert.equal(await execute("return document.querySelector('.shell').inert"), true);
       await key("\uE004"); // Tab
       assert.equal(await execute("return !!document.activeElement.closest('[role=dialog]')"), true);
@@ -223,6 +249,7 @@ for (const [binary, options] of [
       await find(".nb-blank");
       await fits("Notes");
       await click(".nb-new");
+      await checkLabels("Note editor");
       await type("#nb-title", "Sample note");
       await type(".nb-body", "Made up text");
       await click('#tabbar [data-tab="guidance"]');
@@ -249,6 +276,7 @@ for (const [binary, options] of [
       await click(".gh-notes-btn:not(.gh-cal-btn)");
       await find(".nb-note");
       assert.equal(api.marks, before, "demo does not contact the marks service");
+      assert.deepEqual([...new Set(unnamed)], [], "Visible controls need names and images need alt text");
     } finally { await close(); }
   });
 }

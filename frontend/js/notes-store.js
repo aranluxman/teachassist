@@ -57,16 +57,26 @@ export function starterNotebooks(courses) {
 export function ensureNotebooks(courses) {
   const s = readNotes();
   if (Array.isArray(s.notebooks) && s.notebooks.length) return s.notebooks;
+  // These defaults are provisional. Opening a new device isn't a user edit.
+  // Wait for a successful pull before deciding whether to upload them.
   s.notebooks = starterNotebooks(courses);
-  s.notebooksAt = nextEdit(s.notebooksAt);
-  s.notebooksDirty = true;
+  s.notebooksAt = null;
+  s.notebooksDirty = false;
   write(s);
-  queueSync();
   return s.notebooks;
 }
 
-export function saveNotebooks(notebooks) {
+export function saveNotebooks(notebooks, removed = null) {
   const s = readNotes();
+  // Move the notes in the same local write so a full device can't split a deletion.
+  if (removed) {
+    for (const note of Object.values(s.notes)) {
+      if (note.deleted || note.notebook !== removed) continue;
+      note.notebook = "general";
+      note.updatedAt = nextEdit(note.updatedAt);
+      if (!s.dirty.includes(note.id)) s.dirty.push(note.id);
+    }
+  }
   s.notebooks = notebooks;
   s.notebooksAt = nextEdit(s.notebooksAt);
   s.notebooksDirty = true;
@@ -78,7 +88,7 @@ export function saveNotebooks(notebooks) {
 export function listNotes({ notebook = null, favourites = false } = {}) {
   return Object.values(readNotes().notes)
     .filter((n) => !n.deleted && (!notebook || n.notebook === notebook) && (!favourites || n.favorite))
-    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    .sort((a, b) => editTime(b.updatedAt) - editTime(a.updatedAt));
 }
 
 export const getNote = (id) => {
@@ -126,10 +136,14 @@ export function mergeRemote(local, remote) {
     }
   }
   const remoteBooks = Array.isArray(remote?.notebooks) && remote.notebooks.length ? remote.notebooks : null;
-  if (remoteBooks && (!out.notebooks || editTime(remote.notebooksAt) > editTime(out.notebooksAt))) {
+  if (remoteBooks && (!out.notebooksAt || editTime(remote.notebooksAt) > editTime(out.notebooksAt))) {
     out.notebooks = remoteBooks;
     out.notebooksAt = remote.notebooksAt;
     out.notebooksDirty = false;
+  } else if (!remoteBooks && out.notebooks?.length && !out.notebooksAt) {
+    // Seed the backup only when the server has confirmed that no list exists.
+    out.notebooksAt = nextEdit();
+    out.notebooksDirty = true;
   }
   return out;
 }
@@ -150,20 +164,28 @@ export function queueSync(delay = 1500) {
   }, delay);
 }
 
+const noteBytes = (note) => new TextEncoder().encode(JSON.stringify(note)).byteLength;
+// The Worker accepts 200,000 characters per note and 512,000 bytes per request.
+// Reserve space for the notebook list, JSON wrapper and separators.
+export function fitsBackup(note) {
+  return (note.body?.length || 0) <= 200000 && noteBytes(note) <= 480000;
+}
+
 async function pushNotes(account) {
   const s = readNotes();
   if (!s.dirty.length && !s.notebooksDirty) return;
   emit({ state: "saving" });
   // Batches the backend accepts: up to 50 notes and ~400 KB each.
   let ok = true;
-  const ids = [...s.dirty];
+  // One oversized entry stays local and dirty until edited or deleted. Other notes still sync.
+  const ids = s.dirty.filter(id => s.notes[id] && fitsBackup(s.notes[id]));
   let first = true;
   while ((ids.length || (first && s.notebooksDirty)) && ok) {
     const batch = [];
     let size = 0;
     while (ids.length && batch.length < 50) {
       const n = s.notes[ids[0]];
-      const len = new TextEncoder().encode(JSON.stringify(n || {})).byteLength;
+      const len = noteBytes(n);
       if (batch.length && size + len > 400000) break;
       ids.shift();
       if (n) { batch.push(n); size += len; }
@@ -195,11 +217,12 @@ export function syncNotes() {
   syncing = (async () => {
     const remote = await request("GET", null, "/api/notes", account);
     if (!remote || !canSync(account)) return false;
-    const before = JSON.stringify(readNotes().notes);
-    const merged = mergeRemote(readNotes(), remote);
+    const local = readNotes();
+    const merged = mergeRemote(local, remote);
     write(merged);
     if (merged.dirty.length || merged.notebooksDirty) queueSync(200);
-    return JSON.stringify(merged.notes) !== before;
+    return JSON.stringify(merged.notebooks) !== JSON.stringify(local.notebooks)
+      || JSON.stringify(merged.notes) !== JSON.stringify(local.notes);
   })().catch(() => false).finally(() => {
     if (syncingAccount === account) syncing = null;
   });

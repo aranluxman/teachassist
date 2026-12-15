@@ -87,3 +87,22 @@ test("edits made milliseconds apart survive a round-trip through Postgres timest
   const same = mergeRemote(merged, { notes: [{ ...next, updatedAt: "2026-11-10T10:00:00.005Z" }] });
   assert.deepEqual(same.dirty, []);
 });
+
+test("deleting a notebook moves notes together and leaves deleted notes alone", async () => {
+  const { ensureNotebooks, saveNotebooks, readNotes, saveNote, deleteNote } = await import("../frontend/js/notes-store.js");
+  const books = ensureNotebooks([{ code: "ENG", title: "English" }]);
+  const before = saveNote({ id: "note-abcd", notebook: "english", title: "Review" });
+  saveNote({ id: "note-dead", notebook: "english", title: "Removed" });
+  deleteNote("note-dead");
+  const write = localStorage.setItem;
+  let count = 0;
+  localStorage.setItem = (...args) => { count++; write(...args); };
+  saveNotebooks(books.filter(b => b.id !== "english"), "english");
+  assert.equal(count, 1);
+  const { notes, notebooks, notebooksDirty } = readNotes();
+  assert.equal(notebooks.length, 1);
+  assert.equal(notebooksDirty, true);
+  assert.equal(notes["note-abcd"].notebook, "general");
+  assert.ok(Date.parse(notes["note-abcd"].updatedAt) > Date.parse(before.updatedAt));
+  assert.equal(notes["note-dead"].deleted, true);
+});

@@ -14,7 +14,7 @@ import { preferences } from "./personalization.js";
 import { splitByTerm } from "./term.js";
 import { todaysClasses } from "./schedule.js";
 import {
-  NOTEBOOK_COLOURS, deleteNote, ensureNotebooks, getNote, listNotes, newId, readNotes,
+  NOTEBOOK_COLOURS, deleteNote, ensureNotebooks, fitsBackup, getNote, listNotes, newId, readNotes,
   saveNote, saveNotebooks, slug, snippet, syncNotes, wordCount,
 } from "./notes-store.js";
 
@@ -108,14 +108,13 @@ const fmtShort = (iso) => {
     : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 };
 
-/** The student's courses as [{ code, title }] (this semester, no lunch). */
+/** Use the same filtered timetable for notebooks and today’s classes. */
 async function courseList() {
   try {
     let courses = await getCourses();
     if (preferences().currentTermOnly) courses = splitByTerm(courses).current;
     return courses
-      .filter((c) => !/^\s*LUNCH/i.test(courseLabel(c)))
-      .map((c) => ({ code: courseLabel(c), title: courseTitle(c) }));
+      .filter((c) => !/^\s*LUNCH/i.test(courseLabel(c)));
   } catch {
     return [];
   }
@@ -129,9 +128,26 @@ export async function renderNotes(container, signal) {
   nav.querySelector(".back-btn").onclick = () => window.AppNav.toGuidance();
   container.append(nav);
 
-  const courses = await courseList();
+  const timetable = await courseList();
   if (signal?.aborted || account !== loginScope() || !nav.isConnected) return;
-  ensureNotebooks(courses);
+  const courses = timetable.map(c => ({ code: courseLabel(c), title: courseTitle(c) }));
+  const report = (message, parent = container) => {
+    const alert = parent.querySelector("[data-save-error]") || el('<p class="small" role="alert" data-save-error></p>');
+    alert.textContent = message;
+    if (!alert.isConnected) parent.prepend(alert);
+  };
+  function persist(change, parent = container) {
+    if (signal?.aborted || account !== loginScope()) return false;
+    try {
+      change();
+      parent.querySelector("[data-save-error]")?.remove();
+      return true;
+    } catch {
+      report("Couldn’t save on this device. Check available storage and try again.", parent);
+      return false;
+    }
+  }
+  persist(() => ensureNotebooks(courses));
 
   const app = el(`<div class="nb-app" data-view="list">
     <aside class="nb-side">
@@ -177,6 +193,7 @@ export async function renderNotes(container, signal) {
   const drawBooks = () => {
     const ul = app.querySelector(".nb-books");
     const all = listNotes();
+    if (!["all", "favourites"].includes(ui.book) && !books().some(b => b.id === ui.book)) ui.book = "all";
     const rows = [
       { id: "all", name: "All notes", color: "var(--accent)", count: all.length, fixed: true },
       { id: "favourites", name: "Favourites", color: "#eab308", count: all.filter((n) => n.favorite).length, fixed: true, star: true },
@@ -249,16 +266,18 @@ export async function renderNotes(container, signal) {
       e.preventDefault();
       const name = body.querySelector("input").value.trim();
       if (!name) return;
-      saveNotebooks(books().map((x) => (x.id === b.id ? { ...x, name, color: colour } : x)));
+      if (!persist(() => saveNotebooks(books().map((x) => (x.id === b.id ? { ...x, name, color: colour } : x))), body)) return;
       closeSheet();
       drawAll();
     };
     body.querySelector("[data-delete]").onclick = () => {
       if (b.id === "general") return void (body.querySelector("p").textContent = "General can't be deleted: it's where notes go when their notebook is removed.");
-      for (const n of listNotes({ notebook: b.id })) saveNote({ ...n, notebook: "general" });
+      flush();
+      if (dirty) return report("Save your current changes first.", body);
       const list = books().filter((x) => x.id !== b.id);
       if (!list.some((x) => x.id === "general")) list.push({ id: "general", name: "General", color: "#64748b", course: "" });
-      saveNotebooks(list);
+      if (!persist(() => saveNotebooks(list, b.id), body)) return;
+      if (current?.notebook === b.id) current = getNote(current.id);
       if (ui.book === b.id) ui.book = "all";
       closeSheet();
       drawAll();
@@ -272,9 +291,11 @@ export async function renderNotes(container, signal) {
       e.preventDefault();
       const name = body.querySelector("input").value.trim();
       if (!name) return;
+      const list = books();
+      if (list.length >= 60) return report("You can have up to 60 notebooks.", body);
       let id = slug(name);
-      while (books().some((b) => b.id === id)) id = `${slug(name).slice(0, 40)}-${Math.random().toString(36).slice(2, 6)}`;
-      saveNotebooks([...books(), { id, name, color: NOTEBOOK_COLOURS[books().length % NOTEBOOK_COLOURS.length], course: "" }]);
+      while (["all", "favourites", "ta-calendar"].includes(id) || list.some((b) => b.id === id)) id = `${slug(name).slice(0, 40)}-${Math.random().toString(36).slice(2, 6)}`;
+      if (!persist(() => saveNotebooks([...list, { id, name, color: NOTEBOOK_COLOURS[list.length % NOTEBOOK_COLOURS.length], course: "" }]), body)) return;
       ui.book = id;
       closeSheet();
       drawAll();
@@ -298,6 +319,8 @@ export async function renderNotes(container, signal) {
     const s = editor.querySelector(".nb-saved span");
     if (s) s.textContent = text;
   };
+  const savedStatus = () => status(isDemo() ? "Saved on this device" : fitsBackup(current)
+    ? "Saved automatically" : "Saved on this device only. Shorten this note to back it up.");
   const flush = () => {
     clearTimeout(saveTimer);
     if (!current || !dirty || account !== loginScope()) return;
@@ -307,9 +330,9 @@ export async function renderNotes(container, signal) {
     try {
       current = saveNote({ ...current, title: title.value.trim(), body: sanitizeNote(body.innerHTML) });
       dirty = false;
-      status(isDemo() ? "Saved on this device" : "Saved automatically");
+      savedStatus();
     } catch {
-      status("Couldn't save: this device's storage is full");
+      status("Couldn’t save. Check device storage and try again.");
     }
     drawBooks();
     drawList();
@@ -397,9 +420,10 @@ export async function renderNotes(container, signal) {
         <button type="button" data-cmd="removeFormat" aria-label="Clear formatting">${I.clear}</button>
       </div>
       <div class="nb-body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note text" data-placeholder="Start writing…" spellcheck="true"></div>
-      <footer class="nb-foot"><span class="nb-saved">${I.done}<span>${isDemo() ? "Saved on this device" : "Saved automatically"}</span></span><span class="nb-words"></span></footer>`;
+      <footer class="nb-foot"><span class="nb-saved" role="status">${I.done}<span>${isDemo() ? "Saved on this device" : "Saved automatically"}</span></span><span class="nb-words"></span></footer>`;
     const title = editor.querySelector(".nb-title");
     const body = editor.querySelector(".nb-body");
+    savedStatus();
     title.value = note.title || "";
     body.innerHTML = sanitizeNote(note.body);
     editor.querySelector(".nb-words").textContent = `Word count: ${wordCount(note.body)}`;
@@ -442,7 +466,7 @@ export async function renderNotes(container, signal) {
         }
       });
     });
-    editor.querySelector(".nb-back").onclick = () => { flush(); app.dataset.view = "list"; drawList(); };
+    editor.querySelector(".nb-back").onclick = () => { flush(); if (!dirty) { app.dataset.view = "list"; drawList(); } };
     editor.querySelector("[data-fav]").onclick = () => toggleFav();
     editor.querySelector("[data-note-more]").onclick = () => noteMenu();
     drawBooks();
@@ -455,38 +479,44 @@ export async function renderNotes(container, signal) {
     if (dirty) return;
     const notebook = !["all", "favourites"].includes(ui.book) ? ui.book : "general";
     const book = bookOf(notebook);
-    const note = saveNote({ id: newId(), notebook, course: book.course || "", title: "", body: "", ...extra });
+    const id = newId();
+    if (!persist(() => saveNote({ id, notebook, course: book.course || "", title: "", body: "", ...extra }))) return;
+    const note = getNote(id);
     openNote(note.id);
     return note;
   }
   app.querySelectorAll("[data-new]").forEach((b) => (b.onclick = () => newNote()));
 
   // ── Note tools ───────────────────────────────────────────────────────────
-  const needNote = () => current || newNote();
+  const needNote = () => {
+    flush();
+    return !dirty && (current || newNote());
+  };
+  const updateNote = (patch, parent) => persist(() => {
+    current = saveNote({ ...current, ...patch });
+  }, parent);
   const toggleFav = () => {
     const n = needNote();
-    flush();
-    current = saveNote({ ...current, favorite: !n.favorite });
+    if (!n || !updateNote({ favorite: !n.favorite })) return;
     drawMeta();
     drawBooks();
     drawList();
   };
 
   const tagSheet = () => {
-    needNote();
-    flush();
+    if (!needNote()) return;
     const body = el(`<form class="nb-sheet"><div class="field"><label for="nb-tag-in">Add a tag</label><input id="nb-tag-in" maxlength="30" placeholder="e.g. exam, lab, review" autocomplete="off"></div><div class="nb-tags nb-tags-edit"></div><button class="btn">Add tag</button></form>`);
     const draw = () => body.querySelector(".nb-tags").replaceChildren(...(current.tags || []).map((t) => {
       const chip = el(`<button type="button" class="nb-tag" aria-label="Remove tag ${escapeHtml(t)}"></button>`);
       chip.textContent = `#${t} ✕`;
-      chip.onclick = () => { current = saveNote({ ...current, tags: current.tags.filter((x) => x !== t) }); draw(); drawMeta(); };
+      chip.onclick = () => { if (!updateNote({ tags: current.tags.filter((x) => x !== t) }, body)) return; draw(); drawMeta(); };
       return chip;
     }));
     body.onsubmit = (e) => {
       e.preventDefault();
       const t = body.querySelector("input").value.trim().replace(/^#/, "").slice(0, 30);
       if (!t || (current.tags || []).includes(t) || (current.tags || []).length >= 20) return;
-      current = saveNote({ ...current, tags: [...(current.tags || []), t] });
+      if (!updateNote({ tags: [...(current.tags || []), t] }, body)) return;
       body.querySelector("input").value = "";
       draw();
       drawMeta();
@@ -497,15 +527,14 @@ export async function renderNotes(container, signal) {
   };
 
   const courseSheet = () => {
-    needNote();
-    flush();
+    if (!needNote()) return;
     const body = el(`<div class="nb-sheet nb-pick"></div>`);
     const options = [{ code: "", title: "No course" }, ...courses];
     for (const c of options) {
       const b = el(`<button type="button" class="nb-tool-row" aria-pressed="${(current.course || "") === c.code}"><span></span>${current.course === c.code ? I.done : ""}</button>`);
       b.querySelector("span").textContent = c.code ? `${c.title} · ${c.code}` : c.title;
       b.onclick = () => {
-        current = saveNote({ ...current, course: c.code });
+        if (!updateNote({ course: c.code }, body)) return;
         closeSheet();
         drawMeta();
       };
@@ -516,6 +545,7 @@ export async function renderNotes(container, signal) {
 
   const noteMenu = () => {
     flush();
+    if (dirty) return;
     const body = el(`<div class="nb-sheet"><div class="field"><label for="nb-move">Notebook</label><select id="nb-move"></select></div><button type="button" class="btn" data-move>Move note</button><button type="button" class="btn ghost nb-danger" data-del>Delete note</button></div>`);
     const sel = body.querySelector("select");
     for (const b of books()) {
@@ -526,7 +556,7 @@ export async function renderNotes(container, signal) {
       sel.append(o);
     }
     body.querySelector("[data-move]").onclick = () => {
-      current = saveNote({ ...current, notebook: sel.value });
+      if (!updateNote({ notebook: sel.value }, body)) return;
       closeSheet();
       drawMeta();
       drawAll();
@@ -534,7 +564,7 @@ export async function renderNotes(container, signal) {
     body.querySelector("[data-del]").onclick = () => {
       const del = body.querySelector("[data-del]");
       if (del.dataset.sure !== "1") { del.dataset.sure = "1"; del.textContent = "Tap again to delete"; return; }
-      deleteNote(current.id);
+      if (!persist(() => deleteNote(current.id), body)) return;
       closeSheet();
       emptyEditor();
       app.dataset.view = "list";
@@ -546,6 +576,7 @@ export async function renderNotes(container, signal) {
   const printNote = () => {
     if (!current) return;
     flush();
+    if (dirty) return;
     const root = el(`<div id="nb-print-root"><h1></h1><p class="nb-print-meta"></p><div class="nb-print-body"></div></div>`);
     root.querySelector("h1").textContent = current.title || "Untitled note";
     root.querySelector(".nb-print-meta").textContent = `${bookOf(current.notebook).name} · ${fmtWhen(current.updatedAt)}`;
@@ -561,6 +592,7 @@ export async function renderNotes(container, signal) {
   const copyText = async (button) => {
     if (!current) return;
     flush();
+    if (dirty) return;
     const text = `${current.title || "Untitled note"}\n\n${editor.querySelector(".nb-body")?.innerText || ""}`;
     try { await navigator.clipboard.writeText(text); button.querySelector("span").textContent = "Copied ✓"; }
     catch { button.querySelector("span").textContent = "Couldn't copy"; }
@@ -575,29 +607,6 @@ export async function renderNotes(container, signal) {
     if (t === "print") return current ? printNote() : null;
     if (t === "copy") return copyText(b);
   }));
-
-  // ── Right: today's classes ───────────────────────────────────────────────
-  const today = new Date();
-  app.querySelector(".nb-today").textContent = `Today – ${today.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`;
-  let classes = [];
-  try { classes = await todaysClasses((await getCourses().catch(() => [])).filter((c) => !preferences().currentTermOnly || splitByTerm([c]).current.length)); }
-  catch { classes = []; }
-  if (signal?.aborted || account !== loginScope() || !app.isConnected) return;
-  const colourFor = (code) => books().find((b) => b.course === code)?.color || "#64748b";
-  const classList = app.querySelector(".nb-classes");
-  classList.replaceChildren(...(classes.length ? classes.map((c) => {
-    const li = el(`<li><span class="nb-class-dot" style="background:${escapeHtml(colourFor(c.code))}"></span><time></time><b></b></li>`);
-    li.querySelector("time").textContent = c.start || "—";
-    li.querySelector("b").textContent = c.name;
-    return li;
-  }) : [el(`<li class="nb-empty">No classes found for this semester.</li>`)]));
-  app.querySelector("[data-copy-schedule]").onclick = () => {
-    const rows = classes.map((c) => `<tr><td>${escapeHtml(c.time || c.start || "")}</td><td>${escapeHtml(c.name)}</td><td>${escapeHtml(c.code)}</td></tr>`).join("");
-    const html = `<h2>Class schedule – ${escapeHtml(today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }))}</h2><table><thead><tr><th>Time</th><th>Class</th><th>Code</th></tr></thead><tbody>${rows}</tbody></table><p><br></p>`;
-    if (!current) newNote({ title: `Class schedule – ${today.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` });
-    insertHtml(html);
-    flush();
-  };
 
   // ── Draw, then bring in the cloud copy ───────────────────────────────────
   function drawAll() {
@@ -623,11 +632,35 @@ export async function renderNotes(container, signal) {
   });
   const onCloud = (e) => {
     if (signal?.aborted || !app.isConnected || dirty) return;
-    if (!current) return;
+    if (!current || !fitsBackup(current)) return;
     if (e.detail.state === "offline") status("Saved on this device · backup will retry");
     else if (e.detail.state === "saved") status("Saved automatically");
   };
   window.addEventListener("ta:notes", onCloud, { signal });
   window.addEventListener("pagehide", flush, { signal });
   signal?.addEventListener("abort", flush, { once: true });
+
+  // ── Right: today's classes ───────────────────────────────────────────────
+  const today = new Date();
+  app.querySelector(".nb-today").textContent = `Today – ${today.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`;
+  let classes = [];
+  try { classes = await todaysClasses(timetable); }
+  catch { classes = []; }
+  if (signal?.aborted || account !== loginScope() || !app.isConnected) return;
+  const colourFor = (code) => books().find((b) => b.course === code)?.color || "#64748b";
+  const classList = app.querySelector(".nb-classes");
+  classList.replaceChildren(...(classes.length ? classes.map((c) => {
+    const li = el(`<li><span class="nb-class-dot" style="background:${escapeHtml(colourFor(c.code))}"></span><time></time><b></b></li>`);
+    li.querySelector("time").textContent = c.start || "—";
+    li.querySelector("b").textContent = c.name;
+    return li;
+  }) : [el(`<li class="nb-empty">No classes found for this semester.</li>`)]));
+  app.querySelector("[data-copy-schedule]").onclick = () => {
+    const rows = classes.map((c) => `<tr><td>${escapeHtml(c.time || c.start || "")}</td><td>${escapeHtml(c.name)}</td><td>${escapeHtml(c.code)}</td></tr>`).join("");
+    const html = `<h2>Class schedule – ${escapeHtml(today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }))}</h2><table><thead><tr><th>Time</th><th>Class</th><th>Code</th></tr></thead><tbody>${rows}</tbody></table><p><br></p>`;
+    if (!current) newNote({ title: `Class schedule – ${today.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` });
+    if (!current) return;
+    insertHtml(html);
+    flush();
+  };
 }
