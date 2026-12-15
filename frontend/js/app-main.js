@@ -2,20 +2,13 @@
 // Content-Security-Policy can forbid inline scripts).
 import "./site-address.js";
 import { registerServiceWorker } from "./install.js";
-import { renderProfile } from "./profile.js";
 import { startNotificationChecks } from "./notifications.js";
 import { requireLogin, getCourses, clearLegacyPasswords } from "./ta-client.js";
 import { renderCourses, courseLabel, withoutPending, closeSheet } from "./courses.js";
 import { renderSchoolMap } from "./schools.js";
-import { renderVolunteer } from "./volunteer.js";
-import { renderNotes } from "./notes.js";
-import { renderCalendar } from "./calendar.js";
-import { renderAssistant } from "./assistant.js";
 import { parseRoute, go } from "./router.js";
-import { openCourseDetail } from "./course-detail.js";
-import { renderGuidance } from "./guidance.js";
-import { renderDreams } from "./dreams.js";
-import { renderSettings, renderSettingsPage, applyStoredTheme } from "./settings.js";
+import { applyTheme } from "./theme.js";
+import { applyPreferences } from "./personalization.js";
 import {
   initMotion,
   enterScreen,
@@ -28,6 +21,49 @@ import { initHaptics } from "./customize.js";
 import { gateApp, appLocked, watchAppLock } from "./app-lock.js";
 import { storageAvailable } from "./device-store.js";
 import { fullCode } from "./subjects.js";
+
+function applyStoredTheme() {
+  applyTheme();
+  applyPreferences();
+}
+
+// Keep the marks view independent of larger tools. Only the active route
+// may mount a module after a slow download or an offline retry.
+function lazyScreen(load, name) {
+  return async (container, ...args) => {
+    const { signal } = view;
+    const pending = document.createElement("p");
+    pending.setAttribute("role", "status");
+    pending.className = "empty centered";
+    pending.textContent = "Loading…";
+    container.replaceChildren(pending);
+    let module;
+    try {
+      module = await load();
+    } catch {
+      if (signal.aborted || !pending.isConnected) return;
+      pending.textContent = "This page couldn't load. Check your connection and try again.";
+      const retry = document.createElement("button");
+      retry.className = "btn";
+      retry.textContent = "Reload";
+      retry.onclick = () => location.reload();
+      pending.after(retry);
+      return;
+    }
+    if (!signal.aborted && pending.isConnected && !appLocked()) return module[name](container, ...args);
+  };
+}
+
+const renderProfile = lazyScreen(() => import("./profile.js"), "renderProfile");
+const renderVolunteer = lazyScreen(() => import("./volunteer.js"), "renderVolunteer");
+const renderNotes = lazyScreen(() => import("./notes.js"), "renderNotes");
+const renderCalendar = lazyScreen(() => import("./calendar.js"), "renderCalendar");
+const renderAssistant = lazyScreen(() => import("./assistant.js"), "renderAssistant");
+const openCourseDetail = lazyScreen(() => import("./course-detail.js"), "openCourseDetail");
+const renderGuidance = lazyScreen(() => import("./guidance.js"), "renderGuidance");
+const renderDreams = lazyScreen(() => import("./dreams.js"), "renderDreams");
+const renderSettings = lazyScreen(() => import("./settings.js"), "renderSettings");
+const renderSettingsPage = lazyScreen(() => import("./settings.js"), "renderSettingsPage");
 
 const screens = {
   profile: document.getElementById("screen-profile"),

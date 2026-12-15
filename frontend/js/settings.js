@@ -4,7 +4,6 @@ import { notificationSettings } from "./notification-settings.js";
 import {
   preferences,
   savePreferences,
-  applyPreferences,
 } from "./personalization.js";
 // ============================================================================
 // Settings
@@ -29,7 +28,7 @@ import { deliverGrades } from "./grade-export.js";
 import { isSharedDevice } from "./device-store.js";
 import { mountThumb, stagger } from "./motion.js";
 import { TEXT_SIZES, FONTS, preloadFonts } from "./customize.js";
-import { APPEARANCES, COLORS, applyTheme, orbFill, setTheme, themeChoice, themeLabel } from "./theme.js";
+import { APPEARANCES, COLORS, orbFill, setTheme, themeChoice, themeLabel } from "./theme.js";
 import { glassButton, pageHeader, GLYPHS, iconTile } from "./ui-kit.js";
 import { CONTACT_FORM_URL, CONTACT_EMAIL } from "./config.js";
 import { deleteCloudData } from "./cloud-store.js";
@@ -56,12 +55,6 @@ function decorateGroups(root) {
 }
 
 const APP_VERSION = "5.0.0";
-
-/** Apply the saved theme on app boot (called from app.html). */
-export function applyStoredTheme() {
-  applyTheme();
-  applyPreferences();
-}
 
 /** The Theme page: a live preview, the appearance switch and the colour tiles. */
 export function renderThemeSettings(container) {

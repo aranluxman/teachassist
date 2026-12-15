@@ -41,6 +41,7 @@ async function serve(t) {
       }
       return res.end("{}");
     }
+    if (api.staticOffline) { res.statusCode = 503; return res.end("Unavailable"); }
     const file = path === "/" ? "/index.html" : path;
     const type = mime[file.split(".").pop()];
     if (type && /^\/[a-zA-Z0-9_./-]+$/.test(file) && !file.includes("..")) {
@@ -239,6 +240,14 @@ for (const [binary, options] of [
       await click('#tabbar [data-tab="dreams"]');
       await find("#screen-dreams:not(.hidden) h1");
       await fits("Dreams");
+      await waitFor(() => execute("return !!navigator.serviceWorker?.controller"), "offline shell active");
+      api.staticOffline = true;
+      await execute("location.assign('/app#courses')");
+      await waitFor(() => execute("return location.pathname === '/app' && !!document.querySelector('#screen-courses .course-card')"), "reopen clean app URL from cache");
+      await click('#tabbar [data-tab="guidance"]');
+      await find(".gh-hub");
+      await click(".gh-notes-btn:not(.gh-cal-btn)");
+      await find(".nb-note");
       assert.equal(api.marks, before, "demo does not contact the marks service");
     } finally { await close(); }
   });

@@ -15,8 +15,8 @@ export async function subjectFor(secret, studentId) {
 export async function issueSession(secret, now = Date.now(), subject = "", loginId = "") {
   if (!secret) return '';
   const sub = /^[a-f0-9]{16}$/.test(subject) ? `.${subject}` : '';
-  const login = sub && /^[a-f0-9]{24}$/.test(loginId) ? `.${loginId}` : "";
-  const payload = `${Math.floor(now / 1000) + 3600}.${crypto.randomUUID()}${sub}${login}`;
+  const loginClaim = sub && /^[a-f0-9]{24}$/.test(loginId) ? `.${loginId}` : "";
+  const payload = `${Math.floor(now / 1000) + 3600}.${crypto.randomUUID()}${sub}${loginClaim}`;
   return `${payload}.${hex(await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(payload)))}`;
 }
 /** The verified session ({ subject, loginId }) or null when missing, expired or forged. */
