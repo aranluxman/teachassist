@@ -34,6 +34,24 @@ jobs:
         run: npm audit --audit-level=high
         working-directory: worker
 
+  safari:
+    name: Safari browser tests
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Set up Safari WebDriver on the hosted runner
+        run: sudo /usr/bin/safaridriver --enable
+      - name: Run the same local app checks in Safari
+        env:
+          TA_TEST_SAFARI: "1"
+        run: node --test test/browser.test.mjs
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-24.04

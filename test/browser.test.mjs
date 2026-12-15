@@ -1,5 +1,5 @@
 // A local copy of the actual app. No credentials, production services or
-// third-party requests. Uses the WebDriver binaries on GitHub's Ubuntu image.
+// third-party requests. Uses the WebDriver binaries on the test host.
 // Install a matching browser/driver on PATH to run the same test locally.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -73,7 +73,8 @@ async function connect(t, binary, options) {
   await once(portPicker, "listening");
   const port = portPicker.address().port;
   await new Promise(resolve => portPicker.close(resolve));
-  const driver = spawn(binary, ["--port=" + port], { stdio: "ignore" });
+  const args = binary === "safaridriver" ? ["-p", String(port)] : ["--port=" + port];
+  const driver = spawn(binary, args, { stdio: "ignore" });
   t.after(() => driver.kill());
   const base = "http://127.0.0.1:" + port;
   await waitFor(() => fetch(base + "/status").then(r => r.ok, () => false), binary);
@@ -112,14 +113,17 @@ async function connect(t, binary, options) {
   return { visit, click, type, key, find, execute, accessibleName, confirm: () => send("/alert/accept"), close: () => call(root, undefined, "DELETE") };
 }
 
-for (const [binary, options] of [
+const safari = process.env.TA_TEST_SAFARI === "1";
+const browsers = safari ? [["safaridriver", { browserName: "safari" }]] : [
   ["chromedriver", { browserName: "chrome", "goog:chromeOptions": { args: ["--headless", "--force-prefers-reduced-motion", "--disable-dev-shm-usage"] } }],
   ["geckodriver", { browserName: "firefox", "moz:firefoxOptions": { args: ["-headless"], prefs: { "ui.prefersReducedMotion": 1 } } }],
-]) {
+];
+for (const [binary, options] of browsers) {
   const available = spawnSync(binary, ["--version"], { timeout: 3000 }).status === 0;
   test(binary + " sign-in, refresh recovery, demo and narrow layouts", {
-    skip: available ? false : binary + " is not installed", timeout: 120000,
+    skip: available || safari ? false : binary + " is not installed", timeout: 150000,
   }, async (t) => {
+    assert.ok(available, binary + " is required for the selected browser test");
     const { url, api } = await serve(t);
     const { visit, click, type, key, find, execute, accessibleName, confirm, close } = await connect(t, binary, options);
     const unnamed = [];
