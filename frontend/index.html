@@ -85,7 +85,8 @@
       </div>
 
       <section class="glass-card" aria-label="Sign in">
-        <form id="auth-form" autocomplete="on" data-step="number" novalidate>
+        <noscript><p class="form-help">JavaScript is required for sign-in. You can also use the <a href="https://ta.yrdsb.ca/">official TeachAssist site</a>.</p></noscript>
+        <form id="auth-form" method="post" autocomplete="on" data-step="number" novalidate>
           <div id="device-sign-in" class="hidden">
             <button type="button" class="btn-ghost" id="passkey-sign-in">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.5" cy="10" r="4.5"/><path d="m12.8 11.4 7.2 4.6v3h-3v-2.2h-2.5l-3.8-2.4M7 10h.01"/></svg>
@@ -100,7 +101,7 @@
             <input
               type="text"
               id="student"
-              name="student"
+              aria-describedby="auth-error"
               inputmode="numeric"
               autocomplete="username"
               placeholder="Student number"
@@ -119,7 +120,7 @@
                 <input
                   type="password"
                   id="password"
-                  name="password"
+                  aria-describedby="auth-error"
                   autocomplete="current-password"
                   placeholder="Password"
                   required
@@ -128,7 +129,7 @@
               </div>
               <label class="check-row">
                 <input type="checkbox" id="shared-device" name="shared-device" />
-                <span><b>This is a shared or school computer</b><small>Nothing is kept on it after you close this tab.</small></span>
+                <span><b>This is a shared or school computer</b><small>Keep sign-in and school data in this tab. Sign out before leaving.</small></span>
               </label>
             </div>
           </div>
@@ -140,7 +141,7 @@
             <pre id="auth-error-trace"></pre>
           </details>
 
-          <button type="submit" class="btn-primary" id="auth-submit">
+          <button type="submit" class="btn-primary" id="auth-submit" disabled>
             <span class="btn-label">Next</span>
             <svg class="btn-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
           </button>
@@ -162,9 +163,9 @@
           <summary>How your sign-in works</summary>
           <ul>
             <li><b>Your password</b> goes over an encrypted connection to our sign-in server, which signs in to TeachAssist for you. It is never stored on our servers.</li>
-            <li><b>On this device</b> we keep your student number and a locked copy of your password that only our sign-in server can open, so you stay signed in. Sign Out removes both.</li>
-            <li><b>Backed up</b> so they survive a new phone: your dreams, goals, notes, last-known marks and the first name you choose (optional). Delete them any time in Settings &rarr; Account &amp; Data.</li>
-            <li><b>Shared or school computer?</b> Tick the box after you enter your number: nothing stays on that computer once you close the tab.</li>
+            <li><b>On this device</b> we keep your student number and a locked copy of your password that only our sign-in server can open, so you stay signed in. Sign Out removes both. On a personal device, cached marks and other saved work can remain in this browser.</li>
+            <li><b>Backed up</b> so they survive a new phone: your dreams, goals, notes, calendar events, last-known marks and optional name. Backups are stored in the United States. Delete them any time in Settings &rarr; Account &amp; Data.</li>
+            <li><b>Shared or school computer?</b> Tick the box after entering your number. Sign out when finished, especially if the browser restores closed tabs.</li>
           </ul>
           <a href="legal/privacy.html">Read the Privacy Policy</a>
         </details>
@@ -253,7 +254,7 @@
           <dt>Sign-in keeps failing</dt>
           <dd>TeachAssist is sometimes slow. Wait a minute and try again, or use <b>Reset sign-in connection</b> under the Sign in button. After several wrong passwords, sign-in pauses for a while to protect your account.</dd>
           <dt>My marks look wrong or are missing</dt>
-          <dd>Marks come straight from TeachAssist. If a teacher hides a course mark, we estimate it from the posted work and label it <b>Estimated</b>. Your official marks are always on TeachAssist.</dd>
+          <dd>Marks come straight from TeachAssist. When a mark is unavailable, the dashboard may show a <b>Last saved mark</b>, an <b>Estimated</b> mark from posted work or a <b>Midterm</b> mark. Your official marks are always on TeachAssist.</dd>
           <dt>Refreshing takes a long time</dt>
           <dd>Each refresh signs in to TeachAssist for you, which can take up to a minute when it's busy. Your last saved marks show while you wait.</dd>
           <dt>Using a shared or school computer?</dt>

@@ -9,9 +9,9 @@
 // tombstones as notes, with no extra database table. Demo mode stays local.
 // ============================================================================
 
-import { readStudentData, writeStudentData } from "./student-store.js";
-import { request } from "./cloud-store.js";
-import { isDemo } from "./ta-client.js";
+import { readStudentData, writeStudentData, editTime, nextEdit } from "./student-store.js";
+import { canSync, request } from "./cloud-store.js";
+import { loginScope } from "./ta-client.js";
 
 /** The notebook id calendar events use in the Notes backup. Notes ignores it. */
 export const CALENDAR_NOTEBOOK = "ta-calendar";
@@ -92,7 +92,7 @@ export function cleanEvent(e) {
     title,
     type: typeOf(e.type),
     date: e.date,
-    time: /^\d{2}:\d{2}$/.test(e.time || "") ? e.time : "",
+    time: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(e.time || "") ? e.time : "",
     course: String(e.course || "").slice(0, 40),
     notes: String(e.notes || "").slice(0, 1000),
     done: e.done === true,
@@ -115,10 +115,10 @@ export function saveEvent(input) {
   const clean = cleanEvent(input);
   if (!clean) return null;
   const s = readCalendar();
-  const now = new Date().toISOString();
   const prev = s.events[clean.id];
+  const now = nextEdit(prev?.updatedAt);
   // A changed date or time earns fresh reminders.
-  const keepNotified = prev && prev.date === clean.date && !prev.deleted;
+  const keepNotified = prev && prev.date === clean.date && prev.time === clean.time && !prev.deleted;
   const next = { ...clean, notified: keepNotified ? prev.notified || {} : {}, deleted: false, createdAt: prev?.createdAt || now, updatedAt: now };
   s.events[clean.id] = next;
   if (!s.dirty.includes(clean.id)) s.dirty.push(clean.id);
@@ -131,7 +131,7 @@ export function saveEvent(input) {
 export function deleteEvent(id) {
   const s = readCalendar();
   if (!s.events[id]) return;
-  s.events[id] = { ...s.events[id], notes: "", deleted: true, updatedAt: new Date().toISOString() };
+  s.events[id] = { id, deleted: true, updatedAt: nextEdit(s.events[id].updatedAt) };
   if (!s.dirty.includes(id)) s.dirty.push(id);
   write(s);
   queueSync();
@@ -140,10 +140,16 @@ export function deleteEvent(id) {
 
 /** Remember which reminders went out (device-only; not backed up). */
 export function markNotified(id, leads) {
+  markReminderBatch([{ event: { id }, leads }]);
+}
+
+export function markReminderBatch(reminders) {
   const s = readCalendar();
-  const e = s.events[id];
-  if (!e) return;
-  e.notified = { ...(e.notified || {}), ...Object.fromEntries(leads.map((l) => [l, true])) };
+  for (const { event, leads } of reminders) {
+    const e = s.events[event.id];
+    if (!e || e.deleted || (event.updatedAt && e.updatedAt !== event.updatedAt)) continue;
+    e.notified = { ...(e.notified || {}), ...Object.fromEntries(leads.map((l) => [l, true])) };
+  }
   write(s);
 }
 
@@ -153,11 +159,11 @@ export function eventToNote(e) {
   return {
     id: e.id,
     notebook: CALENDAR_NOTEBOOK,
-    title: e.title,
+    title: e.deleted ? "" : e.title,
     body: e.deleted ? "" : JSON.stringify({ v: 1, type: e.type, date: e.date, time: e.time, notes: e.notes, done: e.done }),
     tags: [],
     favorite: false,
-    course: e.course || "",
+    course: e.deleted ? "" : e.course || "",
     deleted: !!e.deleted,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
@@ -166,7 +172,7 @@ export function eventToNote(e) {
 /** A backed-up note back into an event; null when it isn't one. */
 export function noteToEvent(n) {
   if (!n || n.notebook !== CALENDAR_NOTEBOOK || !String(n.id || "").startsWith("cal-")) return null;
-  if (n.deleted) return { id: n.id, title: n.title || "", deleted: true, updatedAt: n.updatedAt, createdAt: n.createdAt };
+  if (n.deleted) return { id: n.id, deleted: true, updatedAt: n.updatedAt };
   let d;
   try { d = JSON.parse(n.body || "{}"); } catch { return null; }
   const clean = cleanEvent({ ...d, id: n.id, title: n.title, course: n.course });
@@ -180,11 +186,11 @@ export function mergeRemoteEvents(local, remoteNotes) {
     const r = noteToEvent(n);
     if (!r) continue;
     const l = out.events[r.id];
-    if (!l || String(r.updatedAt) > String(l.updatedAt)) {
-      // Keep this device's sent-reminder marks when the date is unchanged.
-      out.events[r.id] = { ...r, notified: l && l.date === r.date ? l.notified || {} : {} };
+    if (!l || editTime(r.updatedAt) > editTime(l.updatedAt)) {
+      // Moving an event to a new date or time resets reminders on every device.
+      out.events[r.id] = { ...r, notified: l && !l.deleted && l.date === r.date && l.time === r.time ? l.notified || {} : {} };
       out.dirty = out.dirty.filter((id) => id !== r.id);
-    } else if (String(l.updatedAt) > String(r.updatedAt) && !out.dirty.includes(r.id)) {
+    } else if (editTime(l.updatedAt) > editTime(r.updatedAt) && !out.dirty.includes(r.id)) {
       out.dirty.push(r.id);
     }
   }
@@ -193,20 +199,26 @@ export function mergeRemoteEvents(local, remoteNotes) {
 
 let timer = null;
 let syncing = null;
+let syncingAccount = "";
 export function queueSync(delay = 1500) {
-  if (isDemo() || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
+  const account = loginScope();
+  if (!canSync(account)) return;
   clearTimeout(timer);
-  timer = setTimeout(() => void pushEvents(), delay);
+  timer = setTimeout(() => {
+    if (canSync(account)) void pushEvents(account).catch(() => { if (canSync(account)) queueSync(30000); });
+  }, delay);
 }
 
-async function pushEvents() {
+async function pushEvents(account) {
   const s = readCalendar();
   const ids = [...s.dirty];
   let ok = true;
   while (ids.length && ok) {
     const batch = ids.splice(0, 50).map((id) => s.events[id]).filter(Boolean);
     if (!batch.length) continue;
-    const res = await request("PUT", { notes: batch.map(eventToNote) }, "/api/notes");
+    const res = await request("PUT", { notes: batch.map(eventToNote) }, "/api/notes", account);
+    if (!canSync(account)) return;
     ok = !!res?.saved;
     if (ok) {
       const now = readCalendar();
@@ -219,11 +231,13 @@ async function pushEvents() {
 
 /** Pull the cloud copy once, merge it, then push what's newer here. Resolves true when events changed. */
 export function syncCalendar() {
-  if (isDemo()) return Promise.resolve(false);
-  if (syncing) return syncing;
+  const account = loginScope();
+  if (!canSync(account)) return Promise.resolve(false);
+  if (syncing && syncingAccount === account) return syncing;
+  syncingAccount = account;
   syncing = (async () => {
-    const remote = await request("GET", null, "/api/notes");
-    if (!remote) return false;
+    const remote = await request("GET", null, "/api/notes", account);
+    if (!remote || !canSync(account)) return false;
     const before = JSON.stringify(readCalendar().events);
     const merged = mergeRemoteEvents(readCalendar(), remote.notes);
     write(merged);
@@ -231,7 +245,9 @@ export function syncCalendar() {
     const changed = JSON.stringify(merged.events) !== before;
     if (changed) emit();
     return changed;
-  })().catch(() => false).finally(() => { syncing = null; });
+  })().catch(() => false).finally(() => {
+    if (syncingAccount === account) syncing = null;
+  });
   return syncing;
 }
 

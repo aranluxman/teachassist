@@ -18,9 +18,8 @@
 //   right away, without calling the model.
 // ============================================================================
 
-import { readSessionWith } from './session.js';
-import { sessionKeys } from './keys.js';
-import { readJson } from './store.js';
+import { studentSession } from './keys.js';
+import { readJson } from './request-json.js';
 
 export const DAILY_LIMIT = 30;
 const MAX_MESSAGES = 12;
@@ -72,7 +71,7 @@ export function cleanItems(items) {
   return items.slice(-MAX_ITEMS).flatMap((i) => {
     const name = short(i?.name, 80);
     if (!name) return [];
-    const weight = Number(i?.weight);
+    const weight = i?.weight;
     return [{
       name,
       category: short(i?.category, 30),
@@ -119,19 +118,23 @@ export function cleanChat(body) {
   const raw = Array.isArray(body?.messages) ? body.messages.slice(-MAX_MESSAGES) : null;
   if (!raw?.length) return null;
   const messages = [];
-  for (const m of raw) {
+  for (const [index, m] of raw.entries()) {
     if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.text !== 'string') return null;
     const text = m.text.trim().slice(0, MAX_TEXT);
-    // Only the student (user) turns may carry photos; model turns never do.
-    const images = m.role === 'user' ? cleanImages(m.images) : [];
+    // Do not resend attachments from an earlier turn, even from an older browser client.
+    const latest = index === raw.length - 1;
+    const images = latest && m.role === 'user' ? cleanImages(m.images) : [];
+    if (latest && !text && !images.length) return null;
     if (text || images.length) messages.push({ role: m.role, text, ...(images.length ? { images } : {}) });
   }
   const last = messages.at(-1);
   if (!last || last.role !== 'user' || (!last.text && !last.images?.length)) return null;
   const marks = Array.isArray(body.marks)
-    ? body.marks.slice(0, 12).flatMap((c) => {
-        const name = typeof c?.name === 'string' ? c.name.trim().slice(0, 60) : '';
-        return name ? [{ name, mark: pctOrNull(c?.mark), items: cleanItems(c?.items) }] : [];
+    ? body.marks.slice(0, 12).flatMap((c, i) => {
+        const label = short(c?.name, 60);
+        if (!label) return [];
+        const name = /^[A-Z]{3}\d[A-Z0-9]{1,2}$/.test(label) ? label : `Course ${i + 1}`;
+        return [{ name, mark: pctOrNull(c?.mark), items: cleanItems(c?.items) }];
       })
     : [];
   return { messages, marks };
@@ -192,7 +195,7 @@ export function modelsFor(env) {
 
 /** A message that says what went wrong, without exposing the key. */
 export function geminiErrorMessage(status, data) {
-  const s = data?.error?.status || '';
+  const s = ["PERMISSION_DENIED", "INTERNAL", "UNAVAILABLE", "INVALID_ARGUMENT", "NOT_FOUND"].includes(data?.error?.status) ? data.error.status : "";
   const msg = data?.error?.message || '';
   if (status === 400 && /api key/i.test(msg)) return 'The AI key on this site is not valid. The site owner needs to check GEMINI_API_KEY.';
   // Region blocks can come back as 403 too, so check them before permissions.
@@ -206,17 +209,16 @@ export async function handleChat(request, env) {
   // can only show a reason when the answer is JSON.
   try {
     return await chat(request, env);
-  } catch (err) {
-    console.log('Ask AI crashed', err?.name, err?.message);
-    return json({ error: `The assistant hit an error (${String(err?.name || 'Error').slice(0, 40)}). Try again.` }, 500);
+  } catch {
+    return json({ error: "The assistant hit an error. Try again." }, 500);
   }
 }
 
 async function chat(request, env) {
   if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
   if (!chatConfigured(env)) return json({ error: 'The AI assistant is not set up on this site yet.', configured: false }, 503);
-  const token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json({ error: 'Your session expired. Refresh your courses, then try again.' }, 401);
 
   let body;
@@ -229,7 +231,8 @@ async function chat(request, env) {
   // A student in crisis gets help right away, and it doesn't use up a message.
   if (isCrisis(chat.messages.at(-1).text)) return json({ reply: CRISIS_REPLY, crisis: true });
 
-  const remaining = await useOne(env, session.subject);
+  const remaining = await useOne(env, session.subject).catch(() => -1);
+  if (remaining === -1) return json({ error: "The assistant is temporarily unavailable. Try again shortly." }, 503);
   if (remaining == null) return json({ error: `You've used all ${DAILY_LIMIT} questions for today. They reset at midnight.`, remaining: 0 }, 429);
 
   const models = modelsFor(env);
@@ -252,8 +255,8 @@ async function chat(request, env) {
   }
   if (res.status === 429) return json({ error: 'The assistant is busy right now (free plan limit). Try again in a minute.', remaining }, 503);
   if (!res.ok) {
-    // Logged for `wrangler pages deployment tail`; never includes the key.
-    console.log('Gemini error', res.status, data?.error?.status, data?.error?.message);
+    // Never log provider response text that could include student content.
+    console.log("Gemini error", res.status);
     return json({ error: geminiErrorMessage(res.status, data), remaining }, 502);
   }
   const reply = replyText(data);

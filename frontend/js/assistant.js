@@ -3,12 +3,14 @@
 // assistant. Questions go to this site's backend (POST /api/chat), which calls
 // Google Gemini with the key kept on the server. Only this chat thread is
 // sent, plus course marks and recent assessment scores (no teacher comments)
-// while "Share my marks" is on (off by default, reset by New chat).
+// while "Share my marks" is on for this visit.
 // The thread is kept on this device only.
 // ============================================================================
 
-import { el, escapeHtml, courseTitle } from "./courses.js";
-import { getCourses, isDemo, sessionToken, workerUrl, displayMark } from "./ta-client.js";
+import { requestSignal } from "./request-signal.js";
+import { el, escapeHtml, courseLabel } from "./courses.js";
+import { categorySummary } from "./history.js";
+import { getCourses, isDemo, loginScope, sessionToken, workerUrl, displayMark } from "./ta-client.js";
 import { readStudentData, writeStudentData } from "./student-store.js";
 
 const KEY = "assistant";
@@ -38,7 +40,10 @@ const CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 
 const readState = () => {
   const s = readStudentData(KEY, null);
-  return { messages: Array.isArray(s?.messages) ? s.messages : [], shareMarks: s?.shareMarks === true };
+  const messages = Array.isArray(s?.messages) ? s.messages.slice(-MAX_KEEP)
+    .filter((m) => (m?.role === "user" || m?.role === "assistant") && typeof m.text === "string")
+    .map(forStorage) : [];
+  return { messages, shareMarks: false };
 };
 // Photo data is never written to the device: it can be large and private. A
 // saved message only remembers how many photos it had so the thread still reads
@@ -46,10 +51,10 @@ const readState = () => {
 const forStorage = (m) => {
   const o = { role: m.role, text: m.text };
   const count = m.images?.length || m.imageCount || 0;
-  if (count) o.imageCount = count;
+  if (Number.isInteger(count) && count > 0 && count <= MAX_IMAGES) o.imageCount = count;
   return o;
 };
-const saveState = (s) => { try { writeStudentData(KEY, { ...s, messages: s.messages.slice(-MAX_KEEP).map(forStorage) }); } catch { /* device full */ } };
+const saveState = (s) => { try { writeStudentData(KEY, { messages: s.messages.slice(-MAX_KEEP).map(forStorage) }); } catch { /* device full */ } };
 
 /**
  * Light formatting for replies: **bold**, `code`, "- " / "* " / "1. " lists
@@ -86,6 +91,7 @@ export function formatReply(text) {
  */
 export function shareableItems(course) {
   const evals = Array.isArray(course?.evaluations) ? course.evaluations : [];
+  if (categorySummary(evals)) return [];
   return evals.slice(-15).flatMap((e) => {
     if (!e?.name) return [];
     let percent = Number.isFinite(e.percent) ? e.percent : null;
@@ -97,24 +103,45 @@ export function shareableItems(course) {
   });
 }
 
+/** Never send a customized course name, teacher details or schedule. */
+export function sharedCourses(courses) {
+  return courses.slice(0, 12).map((c, i) => {
+    const code = courseLabel({ code: c.code });
+    const name = /^[A-Z]{3}\d[A-Z0-9]{1,2}$/.test(code) ? code : `Course ${i + 1}`;
+    return { name, mark: displayMark(c), items: shareableItems(c) };
+  });
+}
+
+/** Only the newest message can carry photos. Start with a student's turn. */
+export function recentMessages(messages, contextStart) {
+  const recent = messages.slice(Math.max(contextStart, messages.length - 12));
+  if (recent[0]?.role === "assistant") recent.shift();
+  return recent.map((m, i) => {
+    const o = { role: m.role, text: m.text };
+    if (i === recent.length - 1 && m.images?.length) o.images = m.images.map(({ mime, data }) => ({ mime, data }));
+    return o;
+  });
+}
+
 /** Ask the backend. Resolves { reply, remaining } or throws an Error with a friendly message. */
-async function ask(messages, marks) {
+async function ask(messages, marks, active, signal) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let token = sessionToken();
     if (!token || attempt) {
       await getCourses({ refresh: true }).catch(() => {});
       token = sessionToken();
     }
-    if (!token) throw new Error("Sign in again to use the assistant.");
+    if (!token || !active()) throw new Error("Sign in again to use the assistant.");
     let res;
     try {
       res = await fetch(`${workerUrl()}/api/chat`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ messages, ...(marks ? { marks } : {}) }),
-        signal: AbortSignal.timeout(30000),
+        signal: requestSignal(30000, signal),
       });
     } catch { throw new Error("Couldn't reach the assistant. Check your connection and try again."); }
+    if (!active()) throw new Error("Chat closed.");
     if (res.status === 401 && attempt === 0) continue;
     const raw = await res.text().catch(() => "");
     let data = {};
@@ -169,17 +196,20 @@ async function compressImage(file) {
   return { mime: "image/jpeg", data, url };
 }
 
-export async function renderAssistant(container) {
+export async function renderAssistant(container, signal) {
+  const account = loginScope();
   container.innerHTML = "";
   const nav = el(`<div class="detail-nav"><button class="back-btn">Guidance</button><div class="detail-titlewrap"><div class="detail-title">Ask AI</div><div class="detail-subtitle">Your study assistant</div></div><div></div></div>`);
   nav.querySelector(".back-btn").onclick = () => window.AppNav.toGuidance();
   container.append(nav);
 
   const state = readState();
+  // Do not send messages from an earlier visit or sharing setting as context.
+  let contextStart = state.messages.length;
   const app = el(`<section class="card ai-app" aria-label="AI assistant">
     <div class="ai-top">
       <label class="ai-share preference-row" for="ai-share-input">
-        <span><b>Share my marks with Gemini</b><small>Course marks and recent test scores — no teacher comments, name or student number. Off by default.</small></span>
+        <span><b>Share my marks with Gemini</b><small>Includes course codes, marks and up to 15 recent assessments per course. Off each time you open this page.</small></span>
         <input id="ai-share-input" type="checkbox" role="switch" data-share>
       </label>
       <button type="button" class="ai-new" data-new>New chat</button>
@@ -196,9 +226,10 @@ export async function renderAssistant(container) {
       </div>
       <input type="file" class="sr-only" data-file accept="image/*" multiple tabindex="-1" aria-hidden="true">
     </form>
-    <p class="ai-foot">AI can make mistakes, so double-check important facts with your teacher. Don't share passwords or personal info. Answers come from Google Gemini.</p>
+    <p class="ai-foot">Google Gemini receives your question, attached photos and up to 11 recent messages. Keep personal details out of messages and photos. Check answers with a teacher. <a href="legal/privacy.html#assistant" target="_blank" rel="noopener">What gets shared?</a></p>
   </section>`);
   container.append(app);
+  const active = () => !signal?.aborted && app.isConnected && account === loginScope();
 
   const log = app.querySelector(".ai-log");
   const input = app.querySelector("textarea");
@@ -256,11 +287,14 @@ export async function renderAssistant(container) {
     status.textContent = "Sign in with your TeachAssist account to use the assistant (it isn't available in demo mode).";
   }
 
-  let busy = false;
+  let busy = false, preparing = false;
+  const newChat = app.querySelector("[data-new]");
   const autosize = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
   const updateComposer = () => {
-    sendBtn.disabled = busy || isDemo() || (!input.value.trim() && !pending.length);
-    attachBtn.disabled = busy || isDemo() || pending.length >= MAX_IMAGES;
+    share.disabled = newChat.disabled = busy || preparing || isDemo();
+    input.readOnly = busy;
+    sendBtn.disabled = busy || preparing || isDemo() || (!input.value.trim() && !pending.length);
+    attachBtn.disabled = busy || preparing || isDemo() || pending.length >= MAX_IMAGES;
     previews.hidden = !pending.length;
   };
 
@@ -279,13 +313,17 @@ export async function renderAssistant(container) {
 
   const addFiles = async (fileList) => {
     const imgs = [...fileList].filter((f) => f.type?.startsWith("image/"));
-    if (!imgs.length || isDemo()) return;
+    if (!imgs.length || busy || preparing || isDemo() || !active()) return;
+    preparing = true;
+    updateComposer();
     let full = false;
     for (const f of imgs) {
       if (pending.length >= MAX_IMAGES) { full = true; break; }
       try { pending.push(await compressImage(f)); }
       catch { status.textContent = "Couldn't read that photo. A JPEG or PNG works best."; }
     }
+    preparing = false;
+    if (!active()) return;
     if (full) status.textContent = `You can attach up to ${MAX_IMAGES} photos per message.`;
     drawPreviews();
     input.focus();
@@ -294,13 +332,12 @@ export async function renderAssistant(container) {
   const send = async (text) => {
     text = String(text || "").trim();
     const images = pending;
-    if ((!text && !images.length) || busy || isDemo()) return;
+    if ((!text && !images.length) || busy || preparing || isDemo() || !active()) return;
     busy = true;
     status.textContent = "";
     pending = [];
     previews.replaceChildren();
     state.messages.push({ role: "user", text, ...(images.length ? { images } : {}) });
-    saveState(state);
     input.value = "";
     autosize();
     updateComposer();
@@ -312,23 +349,23 @@ export async function renderAssistant(container) {
       let marks = null;
       if (state.shareMarks) {
         const courses = await getCourses().catch(() => []);
-        marks = courses.map((c) => ({ name: courseTitle(c), mark: displayMark(c), items: shareableItems(c) }));
+        if (!active()) return;
+        marks = sharedCourses(courses);
       }
-      // Send the last 12 turns; only the newest question carries its photos.
-      const recent = state.messages.slice(-12);
-      const outgoing = recent.map((m, i) => {
-        const o = { role: m.role, text: m.text };
-        if (i === recent.length - 1 && m.images?.length) o.images = m.images.map(({ mime, data }) => ({ mime, data }));
-        return o;
-      });
-      const { reply, remaining } = await ask(outgoing, marks);
+      const outgoing = recentMessages(state.messages, contextStart);
+      const { reply, remaining } = await ask(outgoing, marks, active, signal);
+      if (!active()) return;
       state.messages.push({ role: "assistant", text: reply });
+      if (state.messages.length > MAX_KEEP) {
+        contextStart = Math.max(0, contextStart - (state.messages.length - MAX_KEEP));
+        state.messages = state.messages.slice(-MAX_KEEP);
+      }
       saveState(state);
       if (Number.isFinite(remaining) && remaining <= 5) status.textContent = `${remaining} question${remaining === 1 ? "" : "s"} left today.`;
     } catch (err) {
+      if (!active()) return;
       // Put the question and its photos back so nothing is lost.
       state.messages.pop();
-      saveState(state);
       input.value = text;
       pending = images;
       drawPreviews();
@@ -337,8 +374,7 @@ export async function renderAssistant(container) {
     } finally {
       typing.remove();
       busy = false;
-      updateComposer();
-      draw();
+      if (active()) { updateComposer(); draw(); }
     }
   };
 
@@ -360,8 +396,17 @@ export async function renderAssistant(container) {
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
   app.querySelector(".ai-form").addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
-  share.onchange = () => { state.shareMarks = share.checked; saveState(state); if (!state.messages.length) draw(); };
-  app.querySelector("[data-new]").onclick = () => {
+  share.onchange = () => {
+    state.shareMarks = share.checked;
+    contextStart = state.messages.length;
+    status.textContent = share.checked
+      ? "New messages will include course marks, assessment names, scores, categories, weights and dates."
+      : "Sharing is off. Earlier messages will stay on screen but won't be sent again.";
+    if (!state.messages.length) draw();
+  };
+  newChat.onclick = () => {
+    contextStart = 0;
+    input.value = "";
     state.messages = [];
     state.shareMarks = false; // a new chat starts private again
     share.checked = false;

@@ -33,7 +33,7 @@ export function courseOverride(code) {
 /** Merge edits for one course; empty strings remove a field. */
 export function saveCourseOverride(code, patch) {
   const key = String(code || "").toUpperCase();
-  if (!key) return;
+  if (!key) return false;
   const all = readAll();
   const next = { ...all[key], ...patch };
   for (const k of Object.keys(next)) if (!String(next[k] ?? "").trim()) delete next[k];
@@ -41,20 +41,22 @@ export function saveCourseOverride(code, patch) {
   else delete all[key];
   try {
     writeStudentData(STORE, all);
+    return true;
   } catch {
-    /* storage full or blocked: edits just don't persist */
+    return false;
   }
 }
 
 // ── Times ──
 /** "8:45 AM" / "13:05" → minutes after midnight, or null. */
 export function parseClock(text) {
-  const m = /(\d{1,2}):(\d{2})\s*([ap])?\.?\s*m?\.?/i.exec(String(text || ""));
+  const m = /^(\d{1,2}):(\d{2})(?:\s*([ap])\.?\s*m\.?)?$/i.exec(String(text || "").trim());
   if (!m) return null;
   let h = +m[1];
   const min = +m[2];
   if (h > 23 || min > 59) return null;
   const ap = (m[3] || "").toLowerCase();
+  if (ap && (h < 1 || h > 12)) return null;
   if (ap === "p" && h < 12) h += 12;
   if (ap === "a" && h === 12) h = 0;
   return h * 60 + min;
@@ -161,14 +163,18 @@ export function classRange(term, now = new Date()) {
     const m = now.getMonth(); // 0 = Jan
     last = m >= 1 && m <= 5 ? new Date(now.getFullYear(), 5, 26) : new Date(now.getFullYear() + (m >= 6 ? 1 : 0), 0, 31);
   }
-  // School days only: roll a weekend start forward to Monday.
+  // Roll a weekend start forward to Monday. Holidays need manual review.
   while (first.getDay() === 0 || first.getDay() === 6) first.setDate(first.getDate() + 1);
+  // At a semester boundary, never export a recurrence ending before it begins.
+  if (!term && last < first) last = new Date(first);
   return { first, last };
 }
 
-/** A Google Calendar "add event" link for a class repeating every school day. */
+/** A Google Calendar "add event" link for a class repeating on weekdays. */
 export function googleCalendarUrl({ title, room = "", details = "", start, end, term = null, now = new Date() }) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end >= 1440 || end <= start) return "";
   const { first, last } = classRange(term, now);
+  if (!(last >= first)) return "";
   const params = new URLSearchParams({
     action: "TEMPLATE",
     text: title,

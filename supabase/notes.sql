@@ -33,7 +33,7 @@ revoke all on public.teachassist_notebooks from public, anon, authenticated;
 -- Everything one student has: their notebooks and every note (tombstones too,
 -- with no body), newest first.
 create or replace function public.ta_notes_load(p_subject text) returns jsonb
-language sql security definer set search_path = public as $$
+language sql security definer set search_path = '' as $$
   select case when p_subject !~ '^[a-f0-9]{16}$' then null else jsonb_build_object(
     'notebooks', (select n.notebooks from public.teachassist_notebooks n where n.subject = p_subject),
     'notebooksAt', (select n.updated_at from public.teachassist_notebooks n where n.subject = p_subject),
@@ -55,7 +55,7 @@ $$;
 create or replace function public.ta_notes_save(
   p_subject text, p_notes jsonb default '[]'::jsonb,
   p_notebooks jsonb default null, p_notebooks_at timestamptz default null
-) returns integer language plpgsql security definer set search_path = public as $$
+) returns integer language plpgsql security definer set search_path = '' as $$
 declare
   n jsonb;
   saved integer := 0;
@@ -73,6 +73,14 @@ begin
   end if;
 
   for n in select * from jsonb_array_elements(coalesce(p_notes, '[]'::jsonb)) loop
+    -- Keep only enough data for other devices to recognize a deletion.
+    if coalesce((n->>'deleted')::boolean, false) then
+      n := jsonb_build_object(
+        'id', n->>'id', 'deleted', true, 'updatedAt', n->>'updatedAt',
+        'notebook', case when n->>'notebook' = 'ta-calendar' and n->>'id' like 'cal-%'
+                         then 'ta-calendar' else 'general' end
+      );
+    end if;
     if not exists (select 1 from public.teachassist_notes t where t.subject = p_subject and t.id = n->>'id')
        and (select count(*) from public.teachassist_notes t where t.subject = p_subject) >= 1000 then
       raise exception 'note limit reached';
@@ -81,7 +89,7 @@ begin
       (subject, id, notebook, title, body, tags, favorite, course, deleted, created_at, updated_at)
     values (
       p_subject, n->>'id', coalesce(n->>'notebook', 'general'), coalesce(n->>'title', ''),
-      case when coalesce((n->>'deleted')::boolean, false) then '' else coalesce(n->>'body', '') end,
+      coalesce(n->>'body', ''),
       coalesce(n->'tags', '[]'::jsonb), coalesce((n->>'favorite')::boolean, false),
       coalesce(n->>'course', ''), coalesce((n->>'deleted')::boolean, false),
       coalesce((n->>'createdAt')::timestamptz, now()), coalesce((n->>'updatedAt')::timestamptz, now())
@@ -103,16 +111,25 @@ grant execute on function public.ta_notes_save(text, jsonb, jsonb, timestamptz) 
 
 -- "Delete my data" now removes notes and notebooks as well as the backup row.
 create or replace function public.ta_delete(p_subject text) returns boolean
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = '' as $$
 declare
-  removed integer := 0;
-  n integer;
+  removed boolean := false;
 begin
-  if p_subject !~ '^[a-f0-9]{16}$' then return false; end if;
-  delete from public.teachassist_student_data where subject = p_subject; get diagnostics n = row_count; removed := removed + n;
-  delete from public.teachassist_notes where subject = p_subject;        get diagnostics n = row_count; removed := removed + n;
-  delete from public.teachassist_notebooks where subject = p_subject;    get diagnostics n = row_count; removed := removed + n;
-  return removed > 0;
-end; $$;
+  if p_subject is null or p_subject !~ '^[a-f0-9]{16}$' then return false; end if;
+  delete from public.teachassist_student_data where subject = p_subject;
+  removed := found;
+  -- Notes may be installed before or after this script. Calendar events use
+  -- the same notes table. Always remove them, even with no marks row.
+  if to_regclass('public.teachassist_notes') is not null then
+    delete from public.teachassist_notes where subject = p_subject;
+    removed := found or removed;
+  end if;
+  if to_regclass('public.teachassist_notebooks') is not null then
+    delete from public.teachassist_notebooks where subject = p_subject;
+    removed := found or removed;
+  end if;
+  return removed;
+end;
+$$;
 revoke all on function public.ta_delete(text) from public, anon, authenticated;
 grant execute on function public.ta_delete(text) to service_role;

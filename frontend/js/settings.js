@@ -4,7 +4,6 @@ import { notificationSettings } from "./notification-settings.js";
 import {
   preferences,
   savePreferences,
-  applyPreferences,
 } from "./personalization.js";
 // ============================================================================
 // Settings
@@ -21,6 +20,7 @@ import {
   signOut,
   getCourses,
   getSavedCourses,
+  loginScope,
   isDemo,
 } from "./ta-client.js";
 import { deviceVerificationAvailable, deviceVerificationError } from "./device-sign-in.js";
@@ -29,7 +29,7 @@ import { deliverGrades } from "./grade-export.js";
 import { isSharedDevice } from "./device-store.js";
 import { mountThumb, stagger } from "./motion.js";
 import { TEXT_SIZES, FONTS, preloadFonts } from "./customize.js";
-import { APPEARANCES, COLORS, applyTheme, orbFill, setTheme, themeChoice, themeLabel } from "./theme.js";
+import { APPEARANCES, COLORS, orbFill, setTheme, themeChoice, themeLabel } from "./theme.js";
 import { glassButton, pageHeader, GLYPHS, iconTile } from "./ui-kit.js";
 import { CONTACT_FORM_URL, CONTACT_EMAIL } from "./config.js";
 import { deleteCloudData } from "./cloud-store.js";
@@ -56,12 +56,6 @@ function decorateGroups(root) {
 }
 
 const APP_VERSION = "5.0.0";
-
-/** Apply the saved theme on app boot (called from app.html). */
-export function applyStoredTheme() {
-  applyTheme();
-  applyPreferences();
-}
 
 /** The Theme page: a live preview, the appearance switch and the colour tiles. */
 export function renderThemeSettings(container) {
@@ -348,12 +342,13 @@ function privacyCard() {
 
 /** Export Grades sheet: pick simple or detailed, then save or share the file. */
 function openExportSheet() {
+  const account = loginScope();
   const body = el(`<div class="export-sheet">
-    <p class="group-note">Makes a spreadsheet file (CSV) you can open in Excel, Numbers or Google Sheets. It’s created on this device; nothing is uploaded.</p>
+    <p class="group-note">The CSV file includes your grades even when Hide grades is on. It stays on this device unless you choose to share it.</p>
     <div class="export-options">
       <button type="button" class="export-option" data-kind="simple">
         ${iconTile("list")}
-        <span><b>Simple</b><small>One row per course: course, teacher, current mark and midterm.</small></span>
+        <span><b>Simple</b><small>One row per course with the teacher, displayed mark, midterm and source of the mark.</small></span>
       </button>
       <button type="button" class="export-option" data-kind="detailed">
         ${iconTile("chart")}
@@ -362,6 +357,7 @@ function openExportSheet() {
     </div>
     <p class="group-note export-status" role="status" aria-live="polite" data-export-status></p>
   </div>`);
+  const active = () => account === loginScope() && body.isConnected && !body.closest("[inert]");
   const status = body.querySelector("[data-export-status]");
   const buttons = [...body.querySelectorAll("[data-kind]")];
   for (const button of buttons) {
@@ -369,9 +365,10 @@ function openExportSheet() {
       buttons.forEach((b) => (b.disabled = true));
       status.textContent = "Preparing your grades…";
       try {
-        const courses = await getCourses().catch(async () => (await getSavedCourses())?.courses);
+        const courses = await getCourses().catch(async () => active() ? (await getSavedCourses())?.courses : null);
+        if (!active()) return;
         if (!Array.isArray(courses) || !courses.length) throw new Error("No grades to export yet. Open your courses first, then try again.");
-        const result = await deliverGrades(courses, button.dataset.kind);
+        const result = await deliverGrades(courses, button.dataset.kind, active);
         status.textContent = result === "cancelled" ? "" : result === "shared" ? "Done ✓" : "Downloaded ✓ Check your Downloads folder.";
       } catch (error) {
         status.textContent = error?.message || "Couldn’t export your grades. Try again.";
@@ -438,7 +435,7 @@ function accountCard() {
   account.querySelector("[data-delete-data]")?.addEventListener("click", async (e) => {
     const button = e.currentTarget;
     const note = account.querySelector(".delete-data-note");
-    if (!confirm("Delete your data? This permanently removes your cloud backup (saved marks, dreams, goals and name) and everything this app saved on this device, then signs you out. Your TeachAssist account isn't affected.")) return;
+    if (!confirm("Delete your data? This permanently removes your cloud backup (saved marks, notes, notebooks, calendar events, dreams, goals and name) and everything this app saved on this device, then signs you out. Your TeachAssist account isn't affected.")) return;
     const student = studentNumber();
     button.disabled = true;
     note.textContent = "Deleting…";

@@ -14,10 +14,10 @@ create table if not exists public.teachassist_student_data (
   updated_at timestamptz not null default now()
 );
 alter table public.teachassist_student_data enable row level security;
-revoke all on public.teachassist_student_data from anon, authenticated;
+revoke all on public.teachassist_student_data from public, anon, authenticated;
 
 create or replace function public.ta_load(p_subject text) returns jsonb
-language sql security definer set search_path = public as $$
+language sql security definer set search_path = '' as $$
   select to_jsonb(t) - 'subject' from public.teachassist_student_data t
   where p_subject ~ '^[a-f0-9]{16}$' and t.subject = p_subject
 $$;
@@ -25,7 +25,7 @@ $$;
 create or replace function public.ta_save(
   p_subject text, p_dreams jsonb default null, p_goals jsonb default null,
   p_marks jsonb default null, p_marks_at timestamptz default null
-) returns void language plpgsql security definer set search_path = public as $$
+) returns void language plpgsql security definer set search_path = '' as $$
 begin
   if p_subject !~ '^[a-f0-9]{16}$' then raise exception 'invalid subject'; end if;
   if p_marks is not null and length(p_marks::text) > 300000 then raise exception 'marks too large'; end if;
@@ -46,13 +46,25 @@ grant execute on function public.ta_save(text, jsonb, jsonb, jsonb, timestamptz)
 
 -- Delete one student's backup (Settings → Delete my data); see delete-function.sql.
 create or replace function public.ta_delete(p_subject text) returns boolean
-language sql security definer set search_path = public as $$
-  with gone as (
-    delete from public.teachassist_student_data
-    where p_subject ~ '^[a-f0-9]{16}$' and subject = p_subject
-    returning 1
-  )
-  select exists (select 1 from gone)
+language plpgsql security definer set search_path = '' as $$
+declare
+  removed boolean := false;
+begin
+  if p_subject is null or p_subject !~ '^[a-f0-9]{16}$' then return false; end if;
+  delete from public.teachassist_student_data where subject = p_subject;
+  removed := found;
+  -- Notes may be installed before or after this script. Calendar events use
+  -- the same notes table. Always remove them, even with no marks row.
+  if to_regclass('public.teachassist_notes') is not null then
+    delete from public.teachassist_notes where subject = p_subject;
+    removed := found or removed;
+  end if;
+  if to_regclass('public.teachassist_notebooks') is not null then
+    delete from public.teachassist_notebooks where subject = p_subject;
+    removed := found or removed;
+  end if;
+  return removed;
+end;
 $$;
 revoke all on function public.ta_delete(text) from public, anon, authenticated;
 grant execute on function public.ta_delete(text) to service_role;

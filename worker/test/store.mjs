@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Miniflare } from 'miniflare';
+import { readJson } from '../src/request-json.js';
 import { issueSession, subjectFor } from '../src/session.js';
-import { mergeMarks, hasMark, savedCourses, cleanDreams, cleanGoals, storeKeyKind, hasData } from '../src/store.js';
+import { mergeMarks, hasMark, savedCourses, cleanDreams, cleanGoals, storeKeyKind, storeConfigured, rpc, hasData } from '../src/store.js';
+
+// Requests must be JSON objects and the cap applies to actual UTF-8 bytes.
+{
+  const post = (body) => new Request('https://fixture.invalid/', { method: 'POST', body });
+  for (const body of ['null', 'false', '[]', '"text"', '']) {
+    await assert.rejects(readJson(post(body), 100));
+  }
+  const valid = '{"v":"é"}';
+  assert.deepEqual(await readJson(post(valid), 10), { v: 'é' });
+  const request = post(valid);
+  await assert.rejects(readJson(request.clone(), 9), { status: 413 });
+  assert.equal(await request.text(), valid);
+}
 
 // ---- pure helpers -----------------------------------------------------------
 // A report that failed to load must not wipe the assignments saved last time.
@@ -48,6 +62,26 @@ assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: 'sb_secret_fake', NEXT_PUBLIC_
 assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: 'sb_publishable_fake' }), 'publishable', 'a publishable key pasted in the secret slot is caught');
 assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: fakeJwt('service_role') }), 'secret', 'legacy service_role key');
 assert.equal(storeKeyKind({ SUPABASE_SERVICE_KEY: fakeJwt('anon') }), 'publishable', 'legacy anon key');
+{
+  const env = { SUPABASE_URL: 'https://fixture.invalid', API_KEY: 'fixture' };
+  for (const config of [
+    { NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fake' },
+    { SUPABASE_SERVICE_KEY: 'sb_publishable_fake' },
+    { SUPABASE_SERVICE_KEY: fakeJwt('anon') },
+  ]) assert.equal(storeConfigured({ ...env, ...config }), false);
+  const legacy = fakeJwt('service_role');
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_, init) => {
+      assert.equal(init.headers.apikey, legacy);
+      assert.equal(init.headers.Authorization, 'Bearer ' + legacy);
+      return new Response('{}');
+    };
+    await rpc({ ...env, SUPABASE_SERVICE_KEY: legacy }, 'ta_load', {});
+  } finally {
+    globalThis.fetch = original;
+  }
+}
 const old = [{ code: 'MTH1W1-01', name: 'Math', currentMark: 91, evaluations: [{ name: 'Quiz' }] }, { code: 'ENG1D1-01', name: 'English', currentMark: 85 }];
 assert.equal(hasMark({ currentMark: 0 }), false, 'a 0% from TeachAssist is not a real mark');
 {
@@ -68,6 +102,22 @@ assert.deepEqual(mergeMarks([], old), { courses: old, stale: true }, 'empty Teac
 assert.deepEqual(mergeMarks([{ code: 'MTH1W1-01', currentMark: null, midterm: null }], old).courses[0].currentMark, 91, 'a course with no mark keeps its last mark');
 assert.equal(mergeMarks([{ code: 'MTH1W1-01', currentMark: 88 }], old).stale, false, 'fresh marks are not replaced');
 assert.deepEqual(mergeMarks([], []), { courses: [], stale: false });
+
+{
+  const prior = { code: 'ENG4U-01', name: 'English 2025-09-02 ~ 2026-01-30', currentMark: 88, evaluations: [{ percent: 88 }] };
+  const blank = { code: prior.code, name: 'English 2026-02-02 ~ 2026-06-26', currentMark: null, evaluations: [] };
+  const next = { code: 'MHF4U-01', name: 'Math 2026-02-02 ~ 2026-06-26', currentMark: null };
+  assert.deepEqual(mergeMarks([blank, next], [prior]), { courses: [blank, next], stale: false },
+    'the new timetable survives and a repeated code gets no marks or work from a previous term');
+  const fresh = { ...next, currentMark: 92 };
+  assert.deepEqual(mergeMarks([blank, fresh], [prior]).courses, [blank, fresh]);
+  const same = mergeMarks([{ ...blank, name: 'English 2025-09-02 ~ 2026-01-31' }], [prior]);
+  assert.equal(same.stale, true);
+  assert.equal(same.courses[0].saved, true);
+  assert.equal(same.courses[0].currentMark, 88);
+  assert.equal(same.courses[0].evaluationsSaved, true);
+  assert.equal(mergeMarks([blank], [{ ...prior, name: 'English' }]).courses[0].currentMark, null);
+}
 {
   const merged = mergeMarks([{ code: 'ENG1D1-01', currentMark: 84 }], old);
   const kept = merged.courses.find((c) => c.code === 'MTH1W1-01');
@@ -87,6 +137,9 @@ assert.equal(cleanGoals([{ title: 'Pass French', type: 'weird', date: 'nope' }])
   const science = { code: 'SNC2D1', currentMark: 94.7, evaluations: [{ name: 'Test 1', percent: 95 }] };
   assert.equal(hasData(french), true, 'posted assessments are worth keeping');
   assert.equal(hasData({ code: 'X', currentMark: null, evaluations: [{ percent: 0 }] }), false, 'all-0% assessments are not posted marks');
+  const zero = { code: 'MAT', evaluations: [{ name: 'Task', percent: 0, strands: [{ mark: 0, outOf: 10, percent: 0 }] }] };
+  assert.equal(hasData(zero), true, 'an explicit 0/10 is a scored assessment');
+  assert.equal(mergeMarks([], [zero]).courses[0].evaluations[0].percent, 0);
   const saved = [science, french];
   const empty = mergeMarks([], saved);
   assert.deepEqual(empty.courses.map((c) => c.code), ['SNC2D1', 'FIF2DF'], 'TeachAssist sending nothing keeps both courses');
@@ -115,7 +168,8 @@ const upstream = async (request) => {
   const url = new URL(request.url);
   if (url.hostname === 'proj.supabase.co') {
     calls.push(url.pathname);
-    assert.equal(request.headers.get('apikey'), 'sb_publishable_test');
+    assert.equal(request.headers.get('apikey'), 'sb_secret_test');
+    assert.equal(request.headers.has('authorization'), false, 'opaque secrets are not JWTs');
     if (supabaseDown) return new Response('down', { status: 500 });
     const body = await request.json();
     if (url.pathname.endsWith('/ta_load') && loadDown) return new Response('down', { status: 500 });
@@ -144,8 +198,9 @@ const upstream = async (request) => {
 const base = 'https://teachassist.pages.dev';
 const mf = new Miniflare({
   modules: true, script, compatibilityDate: '2025-09-01',
+  kvNamespaces: ['CHAT_LIMITS'],
   serviceBindings: { ASSETS: () => new Response('asset') }, outboundService: upstream,
-  bindings: { API_KEY: 'server-secret', NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co', NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test' },
+  bindings: { API_KEY: 'server-secret', NEXT_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SERVICE_KEY: 'sb_secret_test' },
 });
 const signIn = async (user) => {
   const res = await mf.dispatchFetch(`${base}/api/marks`, { method: 'POST', headers: { Origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: 'pw' }) });
@@ -156,7 +211,7 @@ const store = (token, method = 'GET', body) => mf.dispatchFetch(`${base}/api/sto
 try {
   const status = await (await mf.dispatchFetch(`${base}/api/status`)).json();
   assert.equal(status.cloudSave, true);
-  assert.doesNotMatch(JSON.stringify(status), /sb_publishable_test|server-secret/, 'status never reveals values');
+  assert.doesNotMatch(JSON.stringify(status), /sb_secret_test|server-secret/, 'status never reveals values');
 
   // Auth: no token, forged token.
   assert.equal((await store('', 'GET')).status, 401);
@@ -248,6 +303,20 @@ try {
   supabaseDown = true;
   assert.deepEqual((await (await savedMarks({ username: '111', cred: cred111 })).json()).courses, [], 'Supabase down: nothing saved, no error');
   supabaseDown = false;
+
+  // Retire the issued session and its renewals with this login. Another
+  // login by the same student must keep working.
+  const signedOut = await signIn('111');
+  const sameStudent = await signIn('111');
+  const signout = await mf.dispatchFetch(base + '/api/signout', {
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ username: '111', cred: signedOut.res.headers.get('X-TeachAssist-Cred') }),
+  });
+  assert.equal(signout.status, 204);
+  assert.equal((await store(signedOut.token)).status, 401);
+  assert.equal((await store(sameStudent.token)).status, 200);
+  assert.equal((await store(await issueSession('server-secret', Date.now(), subject))).status, 401,
+    'an older token must refresh to obtain a login-bound session');
 
   // Dreams + goals round trip, scoped to the student.
   const { token } = await signIn('111');

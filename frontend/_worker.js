@@ -91,8 +91,8 @@ function isErrorRedirect(url) {
 var numericId = (value) => typeof value === "string" && /^\d+$/.test(value) ? value : null;
 function describe(url) {
   if (!url) return "";
-  const keys2 = [...new Set(url.searchParams.keys())];
-  return url.pathname + (keys2.length ? `?${keys2.join("&")}` : "");
+  const keys = [...new Set(url.searchParams.keys())];
+  return url.pathname + (keys.length ? `?${keys.join("&")}` : "");
 }
 function note(trace, line) {
   if (trace && trace.length < 20) trace.push(line);
@@ -353,20 +353,21 @@ async function subjectFor(secret, studentId) {
   if (!secret || !studentId) return "";
   return hex(await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(`student:${studentId}`))).slice(0, 16);
 }
-async function issueSession(secret, now = Date.now(), subject = "") {
+async function issueSession(secret, now = Date.now(), subject = "", loginId = "") {
   if (!secret) return "";
   const sub = /^[a-f0-9]{16}$/.test(subject) ? `.${subject}` : "";
-  const payload = `${Math.floor(now / 1e3) + 3600}.${crypto.randomUUID()}${sub}`;
+  const loginClaim = sub && /^[a-f0-9]{24}$/.test(loginId) ? `.${loginId}` : "";
+  const payload = `${Math.floor(now / 1e3) + 3600}.${crypto.randomUUID()}${sub}${loginClaim}`;
   return `${payload}.${hex(await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(payload)))}`;
 }
 async function readSession(token, secret, now = Date.now()) {
   if (!secret || typeof token !== "string") return null;
-  const parts = token.match(/^(\d+)\.([a-f0-9-]{36})(?:\.([a-f0-9]{16}))?\.([a-f0-9]{64})$/);
+  const parts = token.match(/^(\d+)\.([a-f0-9-]{36})(?:\.([a-f0-9]{16})(?:\.([a-f0-9]{24}))?)?\.([a-f0-9]{64})$/);
   if (!parts || +parts[1] <= Math.floor(now / 1e3)) return null;
-  const payload = `${parts[1]}.${parts[2]}${parts[3] ? `.${parts[3]}` : ""}`;
-  const signature = Uint8Array.from(parts[4].match(/../g), (h) => parseInt(h, 16));
+  const payload = token.slice(0, token.lastIndexOf("."));
+  const signature = Uint8Array.from(parts[5].match(/../g), (h) => parseInt(h, 16));
   const ok = await crypto.subtle.verify("HMAC", await key(secret), signature, encoder.encode(payload));
-  return ok ? { subject: parts[3] || "" } : null;
+  return ok ? { subject: parts[3] || "", loginId: parts[4] || "" } : null;
 }
 async function readSessionWith(token, secrets, now = Date.now()) {
   for (const secret of secrets) {
@@ -411,11 +412,11 @@ async function sealCredential(secret, studentNumber, password, now = Date.now(),
   return `${VERSION}.${b64url(iv)}.${b64url(data)}`;
 }
 async function openCredentialBox(secrets, studentNumber, box, now = Date.now()) {
-  const keys2 = keyList(secrets);
-  if (!keys2.length || !studentNumber || typeof box !== "string" || box.length > 2048) return null;
+  const keys = keyList(secrets);
+  if (!keys.length || !studentNumber || typeof box !== "string" || box.length > 2048) return null;
   const parts = box.split(".");
   if (parts.length !== 3 || parts[0] !== VERSION) return null;
-  for (const secret of keys2) {
+  for (const secret of keys) {
     let plain;
     try {
       plain = await crypto.subtle.decrypt(
@@ -446,10 +447,49 @@ async function revokeLogin(kv, loginId) {
 }
 
 // worker/src/keys.js
-var distinct = (...keys2) => [...new Set(keys2.filter(Boolean))];
+var distinct = (...keys) => [...new Set(keys.filter(Boolean))];
 var sessionKeys = (env) => distinct(env.SESSION_SECRET, env.API_KEY);
 var vaultKeys = (env) => distinct(env.VAULT_SECRET, env.API_KEY);
 var idKey = (env) => env.API_KEY || "";
+async function studentSession(request, env) {
+  const token = request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  const session = await readSessionWith(token, sessionKeys(env));
+  if (!session?.subject || !session.loginId) return null;
+  try {
+    return await loginRevoked(env.CHAT_LIMITS, session.loginId) ? null : session;
+  } catch {
+    return { unavailable: true };
+  }
+}
+
+// worker/src/request-json.js
+async function readJson(request, limit) {
+  const tooLarge = () => Object.assign(new Error("too large"), { status: 413 });
+  if (Number(request.headers.get("content-length")) > limit) throw tooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) throw new Error("empty");
+  const chunks = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      reader.cancel().catch(() => null);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  const parsed = JSON.parse(new TextDecoder().decode(bytes));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected a JSON object");
+  return parsed;
+}
 
 // worker/src/index.js
 var DASHBOARD_ORIGIN = "https://ta.intelligentautomations.ca";
@@ -485,7 +525,7 @@ var STRAND_COLOURS = {
 };
 var COURSE_CODE_RE = /\b([A-Z]{2,5}\d[A-Z0-9]{1,3}(?:-\d{1,2})?)\b/;
 var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-var DEBUG = true;
+var DEBUG = false;
 var { login, loginResponse, fetchWithSession, assertLoggedIn: assertLoggedIn2 } = createTeachAssistSession({
   origin: TA_ORIGIN,
   loginUrl: LOGIN_URL,
@@ -560,26 +600,7 @@ var index_default = {
     let quick = false;
     if (request.method === "POST") {
       try {
-        const reader = request.body?.getReader();
-        if (!reader) throw new Error();
-        let size = 0, chunks = [];
-        for (; ; ) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > 8192) {
-            await reader.cancel();
-            return json({ error: "Sign-in request is too large." }, 413);
-          }
-          chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.length;
-        }
-        const b = JSON.parse(new TextDecoder().decode(bytes));
+        const b = await readJson(request, 8192);
         if (typeof b?.username !== "string" || !/^\d{1,20}$/.test(b.username.trim())) throw new Error();
         const username = b.username.trim();
         quick = b.quick === true;
@@ -587,12 +608,15 @@ var index_default = {
           creds = { username, password: b.password };
         } else if (typeof b.cred === "string" && b.cred) {
           const opened = await openCredentialBox(vaultKeys(env), username, b.cred);
-          if (!opened || await loginRevoked(env.REVOCATIONS, opened.loginId)) {
+          const revoked = opened ? await loginRevoked(env.REVOCATIONS, opened.loginId).catch(() => null) : true;
+          if (revoked === null) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
+          if (revoked) {
             return json({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
           }
           creds = { username, password: opened.password, signedInAt: opened.signedInAt, loginId: opened.loginId };
         } else throw new Error();
-      } catch {
+      } catch (err) {
+        if (err?.status === 413) return json({ error: "Sign-in request is too large." }, 413);
         return json({ error: "Enter your student number and password." }, 400);
       }
     } else if (!env.TA_USERNAME || !env.TA_PASSWORD) {
@@ -649,8 +673,9 @@ var index_default = {
       }
       const out = await scrapeMarks(env, creds, { quick });
       if (request.method === "GET") storeMarks(env, ctx, out);
-      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username)) : "";
-      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, creds.loginId) : "";
+      const loginId = publicSignIn ? creds?.loginId || newLoginId() : "";
+      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username), loginId) : "";
+      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, loginId) : "";
       return json(out, 200, {
         ...session ? { "X-TeachAssist-Session": session } : {},
         ...cred ? { "X-TeachAssist-Cred": cred } : {}
@@ -857,16 +882,19 @@ async function parseEvaluations(html) {
   const rewriter = new HTMLRewriter().on("tr", {
     element(el) {
       const colour = cellColour(el);
-      const current = { category: colour ? STRAND_COLOURS[colour] : null, buf: "" };
+      const current = { category: colour ? STRAND_COLOURS[colour] : null, cells: [] };
       row = current;
       el.onEndTag(() => {
         flushCategoryRow(current, evaluations);
         if (row === current) row = null;
       });
     }
-  }).on("*", {
+  }).on("td", {
+    element() {
+      if (row) row.cells.push("");
+    },
     text(t) {
-      if (row) row.buf += t.text;
+      if (row?.cells.length) row.cells[row.cells.length - 1] += t.text;
     }
   });
   await rewriter.transform(new Response(html)).arrayBuffer();
@@ -887,16 +915,21 @@ function normaliseHex(value) {
   return m ? value.trim().replace(/^#/, "").toLowerCase() : null;
 }
 function flushCategoryRow(rowState, out) {
-  if (!rowState.category) return;
-  const text2 = collapseWhitespace(rowState.buf);
-  const pcts = [...text2.matchAll(/([\d.]+)\s*%/g)].map((m) => parseFloat(m[1]));
-  if (!pcts.length) return;
-  const name = (text2.split(/[\d.]+\s*%/)[0] || "").trim() || rowState.category;
+  const cells = rowState.cells;
+  if (!rowState.category || cells.length < 3) return;
+  const percentage = (cell) => {
+    const m = decodeEntities(cell).match(/^\s*(\d+(?:\.\d+)?)\s*%/);
+    return m ? Number(m[1]) : null;
+  };
+  const percent = percentage(cells.at(-1));
+  if (percent == null) return;
   out.push({
-    name,
+    name: collapseWhitespace(cells[0]) || rowState.category,
     category: rowState.category,
-    percent: pcts[pcts.length - 1],
-    weight: pcts.length > 1 ? pcts[0] : null
+    summary: true,
+    percent,
+    weight: percentage(cells[1]),
+    courseWeight: percentage(cells.at(-2))
   });
 }
 var EXTRA_STRAND_COLOURS = { ffdddd: "Attendance and Participation" };
@@ -1058,7 +1091,7 @@ function corsHeaders() {
   };
 }
 function json(data, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(data, null, 2), {
+  return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -1074,9 +1107,7 @@ function text(body, status = 200) {
   });
 }
 function safeMessage(err) {
-  let msg = err && err.message || String(err) || "Unknown error";
-  msg = msg.replace(/password=[^&\s]*/gi, "password=***");
-  return msg;
+  return err?.code === "TA_TIMEOUT" ? "The report took too long." : "The request could not be completed.";
 }
 function timingSafeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -1104,11 +1135,15 @@ function storeKeyKind(env) {
   }
 }
 var baseUrl = (env) => (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
-var storeConfigured = (env) => !!(baseUrl(env) && apiKey(env) && env.API_KEY);
+var storeConfigured = (env) => !!(baseUrl(env) && env.SUPABASE_SERVICE_KEY && storeKeyKind(env) === "secret" && env.API_KEY);
 async function rpc(env, name, args) {
+  if (!storeConfigured(env)) throw new Error("Cloud saving is not configured");
+  const serviceKey = env.SUPABASE_SERVICE_KEY;
+  const headers = { apikey: serviceKey, "Content-Type": "application/json" };
+  if (!serviceKey.startsWith("sb_secret_")) headers.Authorization = `Bearer ${serviceKey}`;
   return fetch(`${baseUrl(env)}/rest/v1/rpc/${name}`, {
     method: "POST",
-    headers: { apikey: apiKey(env), Authorization: `Bearer ${apiKey(env)}`, "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(8e3)
   });
@@ -1156,17 +1191,20 @@ function withoutZeroMarks(c) {
   for (const k of ["currentMark", "midterm"]) if (out[k] != null && !realMark2(out[k])) out[k] = null;
   return out;
 }
-var hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+var hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && (e.percent > 0 || e.percent === 0 && Array.isArray(e.strands) && e.strands.some((s) => s?.percent === 0 && s.mark === 0 && Number.isFinite(s.outOf) && s.outOf > 0)));
 var hasData = (c) => hasMark(c) || hasWork(c);
 function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];
 }
+function termStart(c) {
+  return /(\d{4}-\d{2}-\d{2})\s*~\s*\d{4}-\d{2}-\d{2}/.exec([c.name, c.term, c.dates, c.code].join(" "))?.[1] || "";
+}
 function mergeMarks(fresh, saved) {
-  const now = Array.isArray(fresh) ? fresh.map(withoutZeroMarks) : [];
+  const now = Array.isArray(fresh) ? fresh.filter(Boolean).map(withoutZeroMarks) : [];
   const old = savedCourses(saved);
-  if (!now.some(hasData)) return old.length ? { courses: old, stale: true } : { courses: now, stale: false };
+  if (!now.length) return { courses: old, stale: !!old.length };
   const courses = now.map((c) => {
-    const before = old.find((o) => o.code === c.code);
+    const before = old.find((o) => c.code && o.code === c.code && termStart(o) === termStart(c));
     if (!before) return c;
     const live = realMark2(c.currentMark);
     if ((c.reportError || c.evaluationsPending || !live) && !hasWork(c) && hasWork(before)) {
@@ -1179,9 +1217,10 @@ function mergeMarks(fresh, saved) {
     return { ...c, midterm, ...hasWork(c) && !c.evaluationsSaved ? {} : { saved: true } };
   });
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
-  return { courses: [...courses, ...gone], stale: false };
+  const stale = !now.some(hasData) && courses.every((c) => c.saved);
+  return { courses: [...courses, ...gone], stale };
 }
-async function withSavedMarks(response, env, ctx, preload = null) {
+async function withSavedMarks(response, env, ctx, preload = null, quick = false) {
   try {
     if (!storeConfigured(env) || !response.ok) return response;
     const token = response.headers.get("X-TeachAssist-Session");
@@ -1192,7 +1231,7 @@ async function withSavedMarks(response, env, ctx, preload = null) {
     const early = await preload;
     const { ok, row } = early?.subject === session.subject ? early : await readRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
-    const partial = fresh.some((c) => c?.evaluationsPending);
+    const partial = quick || fresh.some((c) => c?.evaluationsPending);
     if (ok && !partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
       ctx?.waitUntil?.(saveRow(env, session.subject, { marks: courses, marks_at: (/* @__PURE__ */ new Date()).toISOString() }));
     }
@@ -1237,35 +1276,10 @@ function cleanGoals(list) {
     done: g?.done === true
   })).filter((g) => g.title);
 }
-async function readJson(request, limit = MAX_BODY) {
-  const tooLarge = () => Object.assign(new Error("too large"), { status: 413 });
-  if (Number(request.headers.get("content-length")) > limit) throw tooLarge();
-  const reader = request.body?.getReader();
-  if (!reader) throw new Error("empty");
-  const chunks = [];
-  let size = 0;
-  for (; ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      throw tooLarge();
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    bytes.set(c, at);
-    at += c.byteLength;
-  }
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
 async function handleStore(request, env) {
   if (!storeConfigured(env)) return json2({ error: "Cloud saving is not set up on this site yet.", configured: false }, 503);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json2({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json2({ error: "Your session expired. Refresh your courses, then retry." }, 401);
   if (request.method === "GET") {
     const { ok: ok2, row } = await readRow(env, session.subject);
@@ -1278,7 +1292,7 @@ async function handleStore(request, env) {
   if (request.method !== "PUT") return json2({ error: "Use GET, PUT or DELETE." }, 405);
   let body;
   try {
-    body = await readJson(request);
+    body = await readJson(request, MAX_BODY);
   } catch (err) {
     return json2({ error: err.status === 413 ? "That is too much data." : "Invalid data." }, err.status || 400);
   }
@@ -1309,21 +1323,26 @@ var when = (v) => {
   const t = Date.parse(v);
   return Number.isFinite(t) && t < Date.now() + 864e5 ? new Date(t).toISOString() : null;
 };
+function deletedNote(n, updatedAt) {
+  const notebook = n.notebook === "ta-calendar" && String(n.id).startsWith("cal-") ? "ta-calendar" : "general";
+  return { id: n.id, notebook, title: "", body: "", tags: [], favorite: false, course: "", deleted: true, createdAt: updatedAt, updatedAt };
+}
 function cleanNote(n) {
   if (!n || typeof n !== "object" || !ID.test(n.id || "")) return null;
   if (typeof n.body === "string" && n.body.length > MAX_BODY2) return null;
   const updatedAt = when(n.updatedAt);
   if (!updatedAt) return null;
+  if (n.deleted === true) return deletedNote(n, updatedAt);
   const tags = Array.isArray(n.tags) ? [...new Set(n.tags.filter((t) => typeof t === "string").map((t) => t.trim().slice(0, 30)).filter(Boolean))].slice(0, 20) : [];
   return {
     id: n.id,
     notebook: str2(n.notebook, 64) || "general",
     title: str2(n.title, 200),
-    body: n.deleted ? "" : str2(n.body, MAX_BODY2),
+    body: str2(n.body, MAX_BODY2),
     tags,
     favorite: n.favorite === true,
     course: str2(n.course, 40),
-    deleted: n.deleted === true,
+    deleted: false,
     createdAt: when(n.createdAt) || updatedAt,
     updatedAt
   };
@@ -1339,15 +1358,15 @@ function cleanNotebooks(list) {
 }
 async function handleNotes(request, env) {
   if (!storeConfigured(env)) return json3({ error: "Cloud saving is not set up on this site yet.", configured: false }, 503);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json3({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json3({ error: "Your session expired. Refresh your courses, then retry." }, 401);
   if (request.method === "GET") {
     try {
       const res = await rpc(env, "ta_notes_load", { p_subject: session.subject });
       if (!res.ok) return json3({ error: "Could not load your notes right now." }, 502);
       const data = await res.json() || {};
-      return json3({ notebooks: data.notebooks ?? null, notebooksAt: data.notebooksAt ?? null, notes: data.notes ?? [] });
+      return json3({ notebooks: data.notebooks ?? null, notebooksAt: data.notebooksAt ?? null, notes: (data.notes ?? []).map((n) => n.deleted ? deletedNote(n, n.updatedAt) : n) });
     } catch {
       return json3({ error: "Could not load your notes right now." }, 502);
     }
@@ -1422,7 +1441,7 @@ function cleanItems(items) {
   return items.slice(-MAX_ITEMS).flatMap((i) => {
     const name = short(i?.name, 80);
     if (!name) return [];
-    const weight = Number(i?.weight);
+    const weight = i?.weight;
     return [{
       name,
       category: short(i?.category, 30),
@@ -1462,17 +1481,21 @@ function cleanChat(body) {
   const raw = Array.isArray(body?.messages) ? body.messages.slice(-MAX_MESSAGES) : null;
   if (!raw?.length) return null;
   const messages = [];
-  for (const m of raw) {
+  for (const [index, m] of raw.entries()) {
     if (!m || m.role !== "user" && m.role !== "assistant" || typeof m.text !== "string") return null;
     const text2 = m.text.trim().slice(0, MAX_TEXT);
-    const images = m.role === "user" ? cleanImages(m.images) : [];
+    const latest = index === raw.length - 1;
+    const images = latest && m.role === "user" ? cleanImages(m.images) : [];
+    if (latest && !text2 && !images.length) return null;
     if (text2 || images.length) messages.push({ role: m.role, text: text2, ...images.length ? { images } : {} });
   }
   const last = messages.at(-1);
   if (!last || last.role !== "user" || !last.text && !last.images?.length) return null;
-  const marks = Array.isArray(body.marks) ? body.marks.slice(0, 12).flatMap((c) => {
-    const name = typeof c?.name === "string" ? c.name.trim().slice(0, 60) : "";
-    return name ? [{ name, mark: pctOrNull(c?.mark), items: cleanItems(c?.items) }] : [];
+  const marks = Array.isArray(body.marks) ? body.marks.slice(0, 12).flatMap((c, i) => {
+    const label = short(c?.name, 60);
+    if (!label) return [];
+    const name = /^[A-Z]{3}\d[A-Z0-9]{1,2}$/.test(label) ? label : `Course ${i + 1}`;
+    return [{ name, mark: pctOrNull(c?.mark), items: cleanItems(c?.items) }];
   }) : [];
   return { messages, marks };
 }
@@ -1522,7 +1545,7 @@ function modelsFor(env) {
   return [.../* @__PURE__ */ new Set([...own, ...DEFAULT_MODELS])];
 }
 function geminiErrorMessage(status, data) {
-  const s = data?.error?.status || "";
+  const s = ["PERMISSION_DENIED", "INTERNAL", "UNAVAILABLE", "INVALID_ARGUMENT", "NOT_FOUND"].includes(data?.error?.status) ? data.error.status : "";
   const msg = data?.error?.message || "";
   if (status === 400 && /api key/i.test(msg)) return "The AI key on this site is not valid. The site owner needs to check GEMINI_API_KEY.";
   if (/location|region|country/i.test(msg)) return "Gemini is not available from this server location right now.";
@@ -1532,16 +1555,15 @@ function geminiErrorMessage(status, data) {
 async function handleChat(request, env) {
   try {
     return await chat(request, env);
-  } catch (err) {
-    console.log("Ask AI crashed", err?.name, err?.message);
-    return json4({ error: `The assistant hit an error (${String(err?.name || "Error").slice(0, 40)}). Try again.` }, 500);
+  } catch {
+    return json4({ error: "The assistant hit an error. Try again." }, 500);
   }
 }
 async function chat(request, env) {
   if (request.method !== "POST") return json4({ error: "Use POST." }, 405);
   if (!chatConfigured(env)) return json4({ error: "The AI assistant is not set up on this site yet.", configured: false }, 503);
-  const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json4({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json4({ error: "Your session expired. Refresh your courses, then try again." }, 401);
   let body;
   try {
@@ -1552,7 +1574,8 @@ async function chat(request, env) {
   const chat2 = cleanChat(body);
   if (!chat2) return json4({ error: "Type a question first." }, 400);
   if (isCrisis(chat2.messages.at(-1).text)) return json4({ reply: CRISIS_REPLY, crisis: true });
-  const remaining = await useOne(env, session.subject);
+  const remaining = await useOne(env, session.subject).catch(() => -1);
+  if (remaining === -1) return json4({ error: "The assistant is temporarily unavailable. Try again shortly." }, 503);
   if (remaining == null) return json4({ error: `You've used all ${DAILY_LIMIT} questions for today. They reset at midnight.`, remaining: 0 }, 429);
   const models = modelsFor(env);
   const payload = JSON.stringify(geminiRequest(chat2));
@@ -1573,7 +1596,7 @@ async function chat(request, env) {
   }
   if (res.status === 429) return json4({ error: "The assistant is busy right now (free plan limit). Try again in a minute.", remaining }, 503);
   if (!res.ok) {
-    console.log("Gemini error", res.status, data?.error?.status, data?.error?.message);
+    console.log("Gemini error", res.status);
     return json4({ error: geminiErrorMessage(res.status, data), remaining }, 502);
   }
   const reply = replyText(data);
@@ -1587,23 +1610,30 @@ var MAX_FAILS_PER_ADDRESS = 100;
 var HOUR = 36e5;
 var memory2 = /* @__PURE__ */ new Map();
 var hex2 = (bytes) => Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("");
-async function keys(username, address, now) {
+async function loginCounters(env, username, address, now = Date.now()) {
   const bucket = Math.floor(now / HOUR);
-  const id = hex2(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`login:${username}`))).slice(0, 24);
+  const secret = env.SESSION_SECRET || env.VAULT_SECRET || env.API_KEY;
+  const fingerprint = async (value) => {
+    const input = `login:${bucket}:${value}`;
+    if (secret) return subjectFor(secret, input);
+    return hex2(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input))).slice(0, 24);
+  };
+  const id = await fingerprint(`student:${username}`);
+  const network = address ? await fingerprint(`network:${address}`) : "";
   return [
     [`login:s:${bucket}:${id}`, MAX_FAILS_PER_STUDENT],
-    ...address ? [[`login:a:${bucket}:${address}`, MAX_FAILS_PER_ADDRESS]] : []
+    ...network ? [[`login:a:${bucket}:${network}`, MAX_FAILS_PER_ADDRESS]] : []
   ];
 }
 async function read(kv, key2) {
   return kv ? Number(await kv.get(key2)) || 0 : memory2.get(key2) || 0;
 }
-async function loginBlocked(kv, username, address, now = Date.now()) {
-  for (const [key2, max] of await keys(username, address, now)) if (await read(kv, key2) >= max) return true;
+async function loginBlocked(kv, counters) {
+  for (const [key2, max] of counters) if (await read(kv, key2) >= max) return true;
   return false;
 }
-async function recordLoginFailure(kv, username, address, now = Date.now()) {
-  for (const [key2] of await keys(username, address, now)) {
+async function recordLoginFailure(kv, counters) {
+  for (const [key2] of counters) {
     const next = await read(kv, key2) + 1;
     if (kv) await kv.put(key2, String(next), { expirationTtl: 7200 });
     else {
@@ -1616,20 +1646,7 @@ async function recordLoginFailure(kv, username, address, now = Date.now()) {
 // worker/src/pages.js
 async function peekJson(request) {
   try {
-    const reader = request.clone().body?.getReader();
-    if (!reader) return null;
-    let text2 = "";
-    const decoder2 = new TextDecoder();
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text2 += decoder2.decode(value, { stream: true });
-      if (text2.length > 8192) {
-        await reader.cancel();
-        return null;
-      }
-    }
-    return JSON.parse(text2);
+    return await readJson(request.clone(), 8192);
   } catch {
     return null;
   }
@@ -1638,8 +1655,7 @@ var studentNumberIn = (body) => {
   const username = typeof body?.username === "string" ? body.username.trim() : "";
   return /^\d{1,20}$/.test(username) ? username : "";
 };
-async function passwordSignIn(request) {
-  const body = await peekJson(request);
+function passwordSignIn(body) {
   return typeof body?.password === "string" && body.password ? studentNumberIn(body) : "";
 }
 async function signOut(request, env) {
@@ -1657,7 +1673,9 @@ async function savedMarks(request, env) {
   const username = studentNumberIn(body);
   if (!username || typeof body.cred !== "string") return json5({ error: "Sign in again." }, 400);
   const opened = await openCredentialBox(vaultKeys(env), username, body.cred);
-  if (!opened || await loginRevoked(env.CHAT_LIMITS, opened.loginId)) {
+  const revoked = opened ? await loginRevoked(env.CHAT_LIMITS, opened.loginId).catch(() => null) : true;
+  if (revoked === null) return json5({ error: "Session checks are unavailable. Try again shortly." }, 503);
+  if (revoked) {
     return json5({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
   }
   if (!storeConfigured(env)) return json5({ courses: [], savedAt: null });
@@ -1706,9 +1724,13 @@ var pages_default = {
       return json5({ error: "Not found." }, 404);
     }
     if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
-    const student = await passwordSignIn(request);
+    const signInBody = await peekJson(request);
+    const student = passwordSignIn(signInBody);
     const address = request.headers.get("CF-Connecting-IP") || "";
-    if (student && await loginBlocked(env.CHAT_LIMITS, student, address)) {
+    const counters = student ? await loginCounters(env, student, address) : [];
+    const blocked = await loginBlocked(env.CHAT_LIMITS, counters).catch(() => null);
+    if (blocked === null) return json5({ error: "Sign-in checks are unavailable. Try again shortly." }, 503);
+    if (blocked) {
       return json5({ error: "Too many wrong passwords. For your account's safety, wait an hour, then try again.", code: "TA_TOO_MANY_ATTEMPTS" }, 429);
     }
     const headers = new Headers(request.headers);
@@ -1730,12 +1752,12 @@ var pages_default = {
     }
     result.headers.set("Cache-Control", "no-store");
     if (student && result.status === 401) {
-      const counted = recordLoginFailure(env.CHAT_LIMITS, student, address).catch(() => {
+      const counted = recordLoginFailure(env.CHAT_LIMITS, counters).catch(() => {
       });
       if (ctx?.waitUntil) ctx.waitUntil(counted);
       else await counted;
     }
-    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload) : result;
+    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload, signInBody?.quick === true) : result;
   }
 };
 export {

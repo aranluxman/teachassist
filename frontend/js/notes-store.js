@@ -8,9 +8,9 @@
 // Demo mode stays on the device.
 // ============================================================================
 
-import { readStudentData, writeStudentData } from "./student-store.js";
-import { request } from "./cloud-store.js";
-import { isDemo } from "./ta-client.js";
+import { readStudentData, writeStudentData, editTime, nextEdit } from "./student-store.js";
+import { canSync, request } from "./cloud-store.js";
+import { loginScope } from "./ta-client.js";
 
 /** Folder colours for notebooks, in order (the mockup's set). */
 export const NOTEBOOK_COLOURS = ["#22c55e", "#3b82f6", "#a855f7", "#f97316", "#38bdf8", "#ec4899", "#64748b", "#eab308", "#14b8a6", "#ef4444"];
@@ -57,18 +57,28 @@ export function starterNotebooks(courses) {
 export function ensureNotebooks(courses) {
   const s = readNotes();
   if (Array.isArray(s.notebooks) && s.notebooks.length) return s.notebooks;
+  // These defaults are provisional. Opening a new device isn't a user edit.
+  // Wait for a successful pull before deciding whether to upload them.
   s.notebooks = starterNotebooks(courses);
-  s.notebooksAt = new Date().toISOString();
-  s.notebooksDirty = true;
+  s.notebooksAt = null;
+  s.notebooksDirty = false;
   write(s);
-  queueSync();
   return s.notebooks;
 }
 
-export function saveNotebooks(notebooks) {
+export function saveNotebooks(notebooks, removed = null) {
   const s = readNotes();
+  // Move the notes in the same local write so a full device can't split a deletion.
+  if (removed) {
+    for (const note of Object.values(s.notes)) {
+      if (note.deleted || note.notebook !== removed) continue;
+      note.notebook = "general";
+      note.updatedAt = nextEdit(note.updatedAt);
+      if (!s.dirty.includes(note.id)) s.dirty.push(note.id);
+    }
+  }
   s.notebooks = notebooks;
-  s.notebooksAt = new Date().toISOString();
+  s.notebooksAt = nextEdit(s.notebooksAt);
   s.notebooksDirty = true;
   write(s);
   queueSync();
@@ -78,7 +88,7 @@ export function saveNotebooks(notebooks) {
 export function listNotes({ notebook = null, favourites = false } = {}) {
   return Object.values(readNotes().notes)
     .filter((n) => !n.deleted && (!notebook || n.notebook === notebook) && (!favourites || n.favorite))
-    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    .sort((a, b) => editTime(b.updatedAt) - editTime(a.updatedAt));
 }
 
 export const getNote = (id) => {
@@ -89,8 +99,8 @@ export const getNote = (id) => {
 /** Create or update a note (stamps updatedAt) and queue its backup. */
 export function saveNote(note) {
   const s = readNotes();
-  const now = new Date().toISOString();
   const prev = s.notes[note.id];
+  const now = nextEdit(prev?.updatedAt);
   const next = { tags: [], favorite: false, course: "", title: "", body: "", ...prev, ...note, deleted: false, createdAt: prev?.createdAt || note.createdAt || now, updatedAt: now };
   s.notes[note.id] = next;
   if (!s.dirty.includes(note.id)) s.dirty.push(note.id);
@@ -102,7 +112,7 @@ export function saveNote(note) {
 export function deleteNote(id) {
   const s = readNotes();
   if (!s.notes[id]) return;
-  s.notes[id] = { ...s.notes[id], body: "", deleted: true, updatedAt: new Date().toISOString() };
+  s.notes[id] = { id, body: "", deleted: true, updatedAt: nextEdit(s.notes[id].updatedAt) };
   if (!s.dirty.includes(id)) s.dirty.push(id);
   write(s);
   queueSync();
@@ -118,18 +128,22 @@ export function mergeRemote(local, remote) {
     // Calendar events share the backup (calendar-store.js); they aren't notes.
     if (!r?.id || (r.notebook === "ta-calendar" && String(r.id).startsWith("cal-"))) continue;
     const l = out.notes[r.id];
-    if (!l || String(r.updatedAt) > String(l.updatedAt)) {
-      out.notes[r.id] = r;
+    if (!l || editTime(r.updatedAt) > editTime(l.updatedAt)) {
+      out.notes[r.id] = r.deleted ? { id: r.id, body: "", deleted: true, updatedAt: r.updatedAt } : r;
       out.dirty = out.dirty.filter((id) => id !== r.id);
-    } else if (String(l.updatedAt) > String(r.updatedAt) && !out.dirty.includes(r.id)) {
+    } else if (editTime(l.updatedAt) > editTime(r.updatedAt) && !out.dirty.includes(r.id)) {
       out.dirty.push(r.id);
     }
   }
   const remoteBooks = Array.isArray(remote?.notebooks) && remote.notebooks.length ? remote.notebooks : null;
-  if (remoteBooks && (!out.notebooks || String(remote.notebooksAt || "") > String(out.notebooksAt || ""))) {
+  if (remoteBooks && (!out.notebooksAt || editTime(remote.notebooksAt) > editTime(out.notebooksAt))) {
     out.notebooks = remoteBooks;
     out.notebooksAt = remote.notebooksAt;
     out.notebooksDirty = false;
+  } else if (!remoteBooks && out.notebooks?.length && !out.notebooksAt) {
+    // Seed the backup only when the server has confirmed that no list exists.
+    out.notebooksAt = nextEdit();
+    out.notebooksDirty = true;
   }
   return out;
 }
@@ -137,28 +151,41 @@ export function mergeRemote(local, remote) {
 // ── Background backup ──────────────────────────────────────────────────────
 let timer = null;
 let syncing = null;
+let syncingAccount = "";
 
 /** Back up soon (changes in a burst go together). */
 export function queueSync(delay = 1500) {
-  if (isDemo() || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
+  const account = loginScope();
+  if (!canSync(account)) return;
   clearTimeout(timer);
-  timer = setTimeout(() => void pushNotes(), delay);
+  timer = setTimeout(() => {
+    if (canSync(account)) void pushNotes(account).catch(() => { if (canSync(account)) queueSync(30000); });
+  }, delay);
 }
 
-async function pushNotes() {
+const noteBytes = (note) => new TextEncoder().encode(JSON.stringify(note)).byteLength;
+// The Worker accepts 200,000 characters per note and 512,000 bytes per request.
+// Reserve space for the notebook list, JSON wrapper and separators.
+export function fitsBackup(note) {
+  return (note.body?.length || 0) <= 200000 && noteBytes(note) <= 480000;
+}
+
+async function pushNotes(account) {
   const s = readNotes();
   if (!s.dirty.length && !s.notebooksDirty) return;
   emit({ state: "saving" });
   // Batches the backend accepts: up to 50 notes and ~400 KB each.
   let ok = true;
-  const ids = [...s.dirty];
+  // One oversized entry stays local and dirty until edited or deleted. Other notes still sync.
+  const ids = s.dirty.filter(id => s.notes[id] && fitsBackup(s.notes[id]));
   let first = true;
   while ((ids.length || (first && s.notebooksDirty)) && ok) {
     const batch = [];
     let size = 0;
     while (ids.length && batch.length < 50) {
       const n = s.notes[ids[0]];
-      const len = JSON.stringify(n || {}).length;
+      const len = noteBytes(n);
       if (batch.length && size + len > 400000) break;
       ids.shift();
       if (n) { batch.push(n); size += len; }
@@ -166,7 +193,8 @@ async function pushNotes() {
     const body = { notes: batch };
     if (first && s.notebooksDirty) Object.assign(body, { notebooks: s.notebooks, notebooksAt: s.notebooksAt });
     first = false;
-    const res = await request("PUT", body, "/api/notes");
+    const res = await request("PUT", body, "/api/notes", account);
+    if (!canSync(account)) return;
     ok = !!res?.saved;
     if (ok) {
       const now = readNotes();
@@ -182,17 +210,22 @@ async function pushNotes() {
 
 /** Pull the cloud copy once, merge it, then push what's newer here. */
 export function syncNotes() {
-  if (isDemo()) return Promise.resolve(false);
-  if (syncing) return syncing;
+  const account = loginScope();
+  if (!canSync(account)) return Promise.resolve(false);
+  if (syncing && syncingAccount === account) return syncing;
+  syncingAccount = account;
   syncing = (async () => {
-    const remote = await request("GET", null, "/api/notes");
-    if (!remote) return false;
-    const before = JSON.stringify(readNotes().notes);
-    const merged = mergeRemote(readNotes(), remote);
+    const remote = await request("GET", null, "/api/notes", account);
+    if (!remote || !canSync(account)) return false;
+    const local = readNotes();
+    const merged = mergeRemote(local, remote);
     write(merged);
     if (merged.dirty.length || merged.notebooksDirty) queueSync(200);
-    return JSON.stringify(merged.notes) !== before;
-  })().finally(() => { syncing = null; });
+    return JSON.stringify(merged.notebooks) !== JSON.stringify(local.notebooks)
+      || JSON.stringify(merged.notes) !== JSON.stringify(local.notes);
+  })().catch(() => false).finally(() => {
+    if (syncingAccount === account) syncing = null;
+  });
   return syncing;
 }
 

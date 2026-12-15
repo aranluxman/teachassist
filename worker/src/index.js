@@ -1,7 +1,8 @@
 import { createTeachAssistSession, TeachAssistError, extractCookies } from "./teachassist-session.js";
 import { issueSession, subjectFor } from "./session.js";
-import { sealCredential, openCredentialBox, loginRevoked } from "./vault.js";
+import { sealCredential, openCredentialBox, loginRevoked, newLoginId } from "./vault.js";
 import { sessionKeys, vaultKeys, idKey } from "./keys.js";
+import { readJson } from "./request-json.js";
 /**
  * TeachAssist sign-in service. Student POSTs use only the submitted credentials
  * and return that student's marks without storing them in the owner cache.
@@ -98,9 +99,8 @@ const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
-// Print non-sensitive structural diagnostics to `wrangler tail`. NEVER logs
-// credentials, cookies or page contents. (Temporarily ON for debugging.)
-const DEBUG = true;
+// Keep diagnostic logging off in production.
+const DEBUG = false;
 
 // ╔══════════════════════════════════════════════════════════════════════════╗
 // ║  END OF CONFIG — you normally don't need to edit below this line           ║
@@ -193,20 +193,7 @@ export default {
     let quick = false;
     if (request.method === "POST") {
       try {
-        const reader = request.body?.getReader();
-        if (!reader) throw new Error();
-        let size = 0, chunks = [];
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > 8192) { await reader.cancel(); return json({ error: "Sign-in request is too large." }, 413); }
-          chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-        const b = JSON.parse(new TextDecoder().decode(bytes));
+        const b = await readJson(request, 8192);
         if (typeof b?.username !== "string" || !/^\d{1,20}$/.test(b.username.trim())) throw new Error();
         const username = b.username.trim();
         quick = b.quick === true;
@@ -217,12 +204,15 @@ export default {
           // phone never has to keep the password itself.
           const opened = await openCredentialBox(vaultKeys(env), username, b.cred);
           // A login that was signed out (see /api/signout) can't be reused.
-          if (!opened || await loginRevoked(env.REVOCATIONS, opened.loginId)) {
+          const revoked = opened ? await loginRevoked(env.REVOCATIONS, opened.loginId).catch(() => null) : true;
+          if (revoked === null) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
+          if (revoked) {
             return json({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
           }
           creds = { username, password: opened.password, signedInAt: opened.signedInAt, loginId: opened.loginId };
         } else throw new Error();
-      } catch {
+      } catch (err) {
+        if (err?.status === 413) return json({ error: "Sign-in request is too large." }, 413);
         return json({ error: "Enter your student number and password." }, 400);
       }
     } else if (!env.TA_USERNAME || !env.TA_PASSWORD) {
@@ -302,11 +292,12 @@ export default {
       // Only the owner GET/cron writes the shared owner cache. Student responses
       // are returned directly and are never stored in that cache.
       if (request.method === "GET") storeMarks(env, ctx, out);
-      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username)) : "";
+      const loginId = publicSignIn ? creds?.loginId || newLoginId() : "";
+      const session = publicSignIn ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), creds?.username), loginId) : "";
       // A fresh sealed credential on every student sign-in, so its 90 days
       // restart each time the student uses the app, up to 180 days after the
       // password was last typed.
-      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, creds.loginId) : "";
+      const cred = publicSignIn && creds ? await sealCredential(vaultKeys(env)[0], creds.username, creds.password, Date.now(), creds.signedInAt, loginId) : "";
       return json(out, 200, {
         ...(session ? { "X-TeachAssist-Session": session } : {}),
         ...(cred ? { "X-TeachAssist-Cred": cred } : {}),
@@ -673,9 +664,8 @@ function parseReportCourseMark(html) {
 // The SAME colours also appear on the "Analysis/Trends" rows, but those contain
 // only plot images (no "%"), so we skip any coloured row without a percent.
 //
-// One entry is emitted per category: { name, category, percent, weight } where
-// `weight` = the Weighting column and `percent` = the Student Achievement (the
-// last percent in the row). The strand colour is read off the <tr> (not a <td>).
+// Keep the term weighting and the share of the entire course separate.
+// The final row spans the first two columns, leaving only a course weight.
 // ============================================================================
 
 /**
@@ -683,7 +673,9 @@ function parseReportCourseMark(html) {
  * @property {string} name      category label, e.g. "Knowledge/Understanding"
  * @property {string} category  strand label from the row's background colour
  * @property {number} percent   student achievement for the category
- * @property {number|null} weight  the category weighting, when present
+ * @property {boolean} summary   identifies a category row, not a task
+ * @property {number|null} weight  term weight (course weight for the final)
+ * @property {number|null} courseWeight  share of the entire course
  */
 
 /**
@@ -693,14 +685,14 @@ function parseReportCourseMark(html) {
 async function parseEvaluations(html) {
   /** @type {Evaluation[]} */
   const evaluations = [];
-  let row = null; // { category, buf } for the currently-open <tr>
+  let row = null; // { category, cells } for the currently-open <tr>
 
   const rewriter = new HTMLRewriter()
     .on("tr", {
       element(el) {
         // The strand is identified by the ROW's background colour.
         const colour = cellColour(el);
-        const current = { category: colour ? STRAND_COLOURS[colour] : null, buf: "" };
+        const current = { category: colour ? STRAND_COLOURS[colour] : null, cells: [] };
         row = current;
         el.onEndTag(() => {
           flushCategoryRow(current, evaluations);
@@ -708,10 +700,13 @@ async function parseEvaluations(html) {
         });
       },
     })
-    // Universal text capture routed into the open row.
-    .on("*", {
+    // A blank achievement cell must never promote a weight to a grade.
+    .on("td", {
+      element() {
+        if (row) row.cells.push("");
+      },
       text(t) {
-        if (row) row.buf += t.text;
+        if (row?.cells.length) row.cells[row.cells.length - 1] += t.text;
       },
     });
 
@@ -740,23 +735,23 @@ function normaliseHex(value) {
   return m ? value.trim().replace(/^#/, "").toLowerCase() : null;
 }
 
-/**
- * Turn one strand-coloured summary row into a category Evaluation. Skips rows
- * that are not strand-coloured, and coloured rows with no percent (e.g. the
- * Analysis/Trends plot rows). `weight` = first percent (Weighting column);
- * `percent` = last percent (Student Achievement column).
- */
+/** Skip plots and rows without a posted achievement. */
 function flushCategoryRow(rowState, out) {
-  if (!rowState.category) return;
-  const text = collapseWhitespace(rowState.buf);
-  const pcts = [...text.matchAll(/([\d.]+)\s*%/g)].map((m) => parseFloat(m[1]));
-  if (!pcts.length) return; // coloured but no marks (e.g. the plot rows)
-  const name = (text.split(/[\d.]+\s*%/)[0] || "").trim() || rowState.category;
+  const cells = rowState.cells;
+  if (!rowState.category || cells.length < 3) return;
+  const percentage = (cell) => {
+    const m = decodeEntities(cell).match(/^\s*(\d+(?:\.\d+)?)\s*%/);
+    return m ? Number(m[1]) : null;
+  };
+  const percent = percentage(cells.at(-1));
+  if (percent == null) return;
   out.push({
-    name,
+    name: collapseWhitespace(cells[0]) || rowState.category,
     category: rowState.category,
-    percent: pcts[pcts.length - 1],
-    weight: pcts.length > 1 ? pcts[0] : null,
+    summary: true,
+    percent,
+    weight: percentage(cells[1]),
+    courseWeight: percentage(cells.at(-2)),
   });
 }
 
@@ -1011,7 +1006,7 @@ function corsHeaders() {
 
 /** JSON response helper that always carries the CORS headers. */
 function json(data, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(data, null, 2), {
+  return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -1029,15 +1024,9 @@ function text(body, status = 200) {
   });
 }
 
-/**
- * Return an error message that is safe to send to the client: never leak the
- * password even if it somehow appears in an error string.
- */
+// Do not echo arbitrary upstream errors into responses, saved reports or logs.
 function safeMessage(err) {
-  let msg = (err && err.message) || String(err) || "Unknown error";
-  // Defensive: strip anything that looks like our form fields' values.
-  msg = msg.replace(/password=[^&\s]*/gi, "password=***");
-  return msg;
+  return err?.code === "TA_TIMEOUT" ? "The report took too long." : "The request could not be completed.";
 }
 
 /** Constant-time string comparison for the API key check. */

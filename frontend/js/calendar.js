@@ -6,8 +6,9 @@
 // ============================================================================
 
 import { el, escapeHtml, openSheet, closeSheet, courseTitle } from "./courses.js";
-import { GLYPHS } from "./ui-kit.js";
-import { getCourses } from "./ta-client.js";
+import { GLYPHS, keyboardTabs } from "./ui-kit.js";
+import { getCourses, loginScope } from "./ta-client.js";
+import { permissionState } from "./notifications.js";
 import { splitByTerm } from "./term.js";
 import { preferences } from "./personalization.js";
 import {
@@ -44,19 +45,17 @@ const timeText = (t) => {
   return new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 };
 
-let courseCache = null;
 async function courseOptions() {
-  if (courseCache) return courseCache;
   try {
     let courses = await getCourses();
     if (preferences().currentTermOnly) courses = splitByTerm(courses).current;
-    courseCache = courses.map((c) => ({ code: c.code, title: courseTitle(c) }));
-  } catch { courseCache = []; }
-  return courseCache;
+    return courses.map((c) => ({ code: c.code, title: courseTitle(c) }));
+  } catch { return []; }
 }
 
 /** Render the planner into the Guidance screen. */
-export async function renderCalendar(container) {
+export async function renderCalendar(container, signal) {
+  const account = loginScope();
   container.innerHTML = "";
   const nav = el(`<div class="detail-nav"><button class="back-btn">Guidance</button><div class="detail-titlewrap"><div class="detail-title">Calendar</div><div class="detail-subtitle">Tests, assignments and due dates</div></div><div></div></div>`);
   nav.querySelector(".back-btn").onclick = () => window.AppNav.toGuidance();
@@ -80,7 +79,7 @@ export async function renderCalendar(container) {
       <button type="button" role="tab" data-tab="tests">${I.check}<span>My Tests</span></button>
     </div>
     <div class="cal-layout">
-      <section class="cal-main card" aria-live="polite"></section>
+      <section class="cal-main card" id="calendar-panel" role="tabpanel" aria-live="polite"></section>
       <aside class="cal-side">
         <section class="card cal-card cal-upcoming" aria-labelledby="cal-up-h">
           <div class="cal-card-head"><h2 id="cal-up-h">Upcoming Tests &amp; Events</h2><button type="button" class="cal-link" data-view-all>View all ${GLYPHS.chevron}</button></div>
@@ -105,22 +104,29 @@ export async function renderCalendar(container) {
             ${REMINDER_LEADS.map((l) => `<label class="cal-check"><input type="checkbox" data-lead="${l}"><span>${l === 7 ? "1 week" : l === 1 ? "1 day" : `${l} days`} before</span></label>`).join("")}
           </div>
           <div class="cal-checks">
-            <label class="cal-check"><input type="checkbox" data-push><span class="cal-check-icon">${I.phone}</span><span>Phone notifications<small>(in-app / mobile)</small></span></label>
+            <label class="cal-check"><input type="checkbox" data-push><span class="cal-check-icon">${I.phone}</span><span>Device notifications<small>While the app is open</small></span></label>
             <label class="cal-check is-soon"><input type="checkbox" disabled><span class="cal-check-icon">${I.mail}</span><span>Email reminders<small>Coming soon</small></span></label>
           </div>
         </div>
-        <p class="cal-push-note small muted" hidden></p>
+        <p class="cal-push-note small muted" role="status" hidden></p>
       </section>
     </div>
   </div>`);
   container.append(app);
 
   const main = app.querySelector(".cal-main");
+  const tabs = keyboardTabs(app.querySelector(".cal-tabs"));
+  for (const tab of tabs) {
+    tab.id = "planner-tab-" + tab.dataset.tab;
+    tab.setAttribute("aria-controls", main.id);
+  }
 
   // ── Drawing ──────────────────────────────────────────────────────────────
   const draw = () => {
-    app.querySelectorAll("[data-tab]").forEach((b) => {
+    main.setAttribute("aria-labelledby", "planner-tab-" + ui.tab);
+    tabs.forEach((b) => {
       const on = b.dataset.tab === ui.tab;
+      b.tabIndex = on ? 0 : -1;
       b.classList.toggle("is-active", on);
       b.setAttribute("aria-selected", String(on));
     });
@@ -166,8 +172,8 @@ export async function renderCalendar(container) {
         <button type="button" class="cal-today" data-today>Today</button>
       </div>
       <div class="cal-seg" role="group" aria-label="Calendar range">
-        <button type="button" data-mode="month" aria-pressed="${!week}">${GLYPHS.calendar}<span>Month</span></button>
-        <button type="button" data-mode="week" aria-pressed="${week}">${I.list}<span>Week</span></button>
+        <button type="button" data-mode="month" aria-label="Month" aria-pressed="${!week}">${GLYPHS.calendar}<span>Month</span></button>
+        <button type="button" data-mode="week" aria-label="Week" aria-pressed="${week}">${I.list}<span>Week</span></button>
       </div>
     </div>`));
     main.querySelector(".cal-title").textContent = title;
@@ -176,10 +182,19 @@ export async function renderCalendar(container) {
         const n = +b.dataset.step;
         ui.cursor = week ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1);
         drawCalendar();
+        main.querySelector(`[data-step="${n}"]`).focus();
       };
     });
-    main.querySelector("[data-today]").onclick = () => { ui.cursor = parseDay(today); drawCalendar(); };
-    main.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { ui.mode = b.dataset.mode; drawCalendar(); }));
+    main.querySelector("[data-today]").onclick = () => {
+      ui.cursor = parseDay(today);
+      drawCalendar();
+      main.querySelector(".is-today").focus();
+    };
+    main.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => {
+      ui.mode = b.dataset.mode;
+      drawCalendar();
+      main.querySelector('[data-mode][aria-pressed="true"]').focus();
+    }));
 
     const grid = el(`<div class="cal-grid${week ? " is-week" : ""}" role="grid" aria-label="${escapeHtml(title)}">
       <div class="cal-row cal-dow" role="row">${DAYS.map((d) => `<span role="columnheader">${d}</span>`).join("")}</div>
@@ -190,9 +205,10 @@ export async function renderCalendar(container) {
       const day = isoDay(d);
       const events = byDay.get(day) || [];
       const outside = !week && d.getMonth() !== c.getMonth();
-      const cell = el(`<div class="cal-cell${day === today ? " is-today" : ""}${outside ? " is-outside" : ""}" role="gridcell" tabindex="0">
+      const cell = el(`<div class="cal-cell${day === today ? " is-today" : ""}${outside ? " is-outside" : ""}" role="gridcell" data-day="${day}" tabindex="${day === isoDay(c) ? 0 : -1}">
         <span class="cal-num">${d.getDate()}</span><div class="cal-chips"></div><div class="cal-dots" aria-hidden="true"></div>
       </div>`);
+      if (day === today) cell.setAttribute("aria-current", "date");
       cell.setAttribute("aria-label", `${d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}${events.length ? `, ${events.length} item${events.length === 1 ? "" : "s"}` : ""}`);
       const max = week ? 20 : 2;
       events.slice(0, max).forEach((e) => cell.querySelector(".cal-chips").append(chip(e, { compact: !week })));
@@ -201,7 +217,28 @@ export async function renderCalendar(container) {
       cell.querySelector(".cal-dots").innerHTML = events.slice(0, 4).map((e) => `<i style="background:${color(e.type)}"></i>`).join("");
       const open = () => openDaySheet(day);
       cell.addEventListener("click", open);
-      cell.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+      cell.addEventListener("focus", () => {
+        const previous = grid.querySelector('.cal-cell[tabindex="0"]');
+        if (previous && previous !== cell) previous.tabIndex = -1;
+        cell.tabIndex = 0;
+      });
+      cell.addEventListener("keydown", (ev) => {
+        // A nested event button owns its own Enter and Space actions.
+        if (ev.target !== cell || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); return; }
+        const offset = {
+          ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7,
+          Home: -d.getDay(), End: 6 - d.getDay(),
+        }[ev.key];
+        if (!Number.isInteger(offset)) return;
+        ev.preventDefault();
+        const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset);
+        if (next < start || next > end) {
+          ui.cursor = next;
+          drawCalendar();
+        }
+        main.querySelector(`[data-day="${isoDay(next)}"]`)?.focus();
+      });
       row.append(cell);
     }
     main.append(grid);
@@ -269,12 +306,16 @@ export async function renderCalendar(container) {
     app.querySelector("[data-reminders]").checked = s.reminders;
     app.querySelectorAll("[data-lead]").forEach((b) => { b.checked = !!s.leads[b.dataset.lead]; b.disabled = !s.reminders; });
     const push = app.querySelector("[data-push]");
-    push.checked = s.push && pushAllowed();
-    push.disabled = !s.reminders;
+    const permission = permissionState();
+    push.checked = s.push && permission === "granted";
+    push.disabled = !s.reminders || permission === "unsupported" || permission === "denied";
     const note = app.querySelector(".cal-push-note");
-    const denied = "Notification" in window && Notification.permission === "denied";
-    note.hidden = !(s.push && denied);
-    note.textContent = "Phone notifications are blocked for this site. Turn them on in your browser settings; reminders still show in the app.";
+    note.hidden = !s.reminders || permission === "granted";
+    note.textContent = permission === "unsupported"
+      ? "This browser only supports reminders inside the app."
+      : permission === "denied"
+        ? "Device notifications are blocked in your browser settings. Reminders still appear in the app."
+        : "Allow device notifications to receive alerts outside the app while it is open.";
   };
 
   // ── Sheets ───────────────────────────────────────────────────────────────
@@ -291,6 +332,7 @@ export async function renderCalendar(container) {
     const existing = id ? getEvent(id) : null;
     const e = existing || { type, date: date || (ui.tab === "calendar" && ui.cursor && isoDay(ui.cursor) > today ? isoDay(ui.cursor) : today), title: "", time: "", course: "", notes: "", done: false };
     const courses = await courseOptions();
+    if (signal?.aborted || !app.isConnected) return;
     const form = el(`<form class="cal-form" novalidate>
       <fieldset class="cal-types"><legend>Type</legend>
         ${Object.entries(EVENT_TYPES).map(([k, v]) => `<label class="cal-type" style="--c:${v.color}"><input type="radio" name="type" value="${k}" ${typeOf(e.type) === k ? "checked" : ""}><span>${I[k]}${escapeHtml(v.label)}</span></label>`).join("")}
@@ -323,10 +365,17 @@ export async function renderCalendar(container) {
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const err = form.querySelector(".cal-error");
-      const saved = saveEvent({
-        id: existing?.id, title: f.title.value, type: f.type.value, date: f.date.value, time: f.time.value,
-        course: f.course.value, notes: f.notes.value, done: existing ? f.done.checked : false,
-      });
+      let saved;
+      try {
+        saved = saveEvent({
+          id: existing?.id, title: f.title.value, type: f.type.value, date: f.date.value, time: f.time.value,
+          course: f.course.value, notes: f.notes.value, done: existing ? f.done.checked : false,
+        });
+      } catch {
+        err.hidden = false;
+        err.textContent = "Couldn't save the event. Check your browser storage and try again.";
+        return;
+      }
       if (!saved) {
         err.hidden = false;
         err.textContent = !f.title.value.trim() ? "Give it a title." : "Pick a date.";
@@ -340,7 +389,13 @@ export async function renderCalendar(container) {
     });
     form.querySelector("[data-delete]")?.addEventListener("click", () => {
       if (!confirm(`Delete "${existing.title}"?`)) return;
-      deleteEvent(existing.id);
+      try { deleteEvent(existing.id); }
+      catch {
+        const err = form.querySelector(".cal-error");
+        err.hidden = false;
+        err.textContent = "Couldn't delete the event on this device. Please try again.";
+        return;
+      }
       closeSheet();
       draw();
     });
@@ -350,33 +405,36 @@ export async function renderCalendar(container) {
 
   // ── Wiring ───────────────────────────────────────────────────────────────
   app.querySelector("[data-add]").onclick = () => openEventSheet({ type: "test" });
-  app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { ui.tab = b.dataset.tab; draw(); }));
+  tabs.forEach((b) => (b.onclick = () => { ui.tab = b.dataset.tab; draw(); }));
   app.querySelector("[data-view-all]").onclick = () => { ui.tab = "upcoming"; draw(); main.scrollIntoView({ behavior: "smooth", block: "start" }); };
   app.querySelectorAll("[data-quick]").forEach((b) => (b.onclick = () => openEventSheet({ type: b.dataset.quick })));
-  app.querySelector("[data-reminders]").onchange = (ev) => { saveCalendarSettings({ reminders: ev.target.checked }); drawSettings(); };
-  app.querySelectorAll("[data-lead]").forEach((b) => (b.onchange = () => saveCalendarSettings({ leads: { ...calendarSettings().leads, [b.dataset.lead]: b.checked } })));
+  function persistSettings(patch) {
+    if (signal?.aborted || account !== loginScope()) return;
+    try {
+      saveCalendarSettings(patch);
+      drawSettings();
+    } catch {
+      drawSettings();
+      const note = app.querySelector(".cal-push-note");
+      note.hidden = false;
+      note.textContent = "Couldn’t save reminder settings. Check available browser storage.";
+    }
+  }
+  app.querySelector("[data-reminders]").onchange = (ev) => persistSettings({ reminders: ev.target.checked });
+  app.querySelectorAll("[data-lead]").forEach((b) => (b.onchange = () => persistSettings({ leads: { ...calendarSettings().leads, [b.dataset.lead]: b.checked } })));
   app.querySelector("[data-push]").onchange = async (ev) => {
     const want = ev.target.checked;
-    if (want && "Notification" in window && Notification.permission === "default") {
+    if (want && permissionState() === "default") {
+      ev.target.disabled = true;
       try { await Notification.requestPermission(); } catch { /* older browsers */ }
     }
-    saveCalendarSettings({ push: want });
-    drawSettings();
+    persistSettings({ push: want && permissionState() === "granted" });
   };
 
   // Redraw when another tab (or the cloud) changes events.
   const onChange = () => { if (container.isConnected && app.isConnected) draw(); };
-  window.addEventListener("ta:calendar", onChange);
-  const stop = new MutationObserver(() => {
-    if (!app.isConnected) { window.removeEventListener("ta:calendar", onChange); stop.disconnect(); }
-  });
-  stop.observe(container, { childList: true });
+  window.addEventListener("ta:calendar", onChange, { signal });
 
   draw();
   void syncCalendar();
-}
-
-/** True when phone notifications can actually be shown. */
-function pushAllowed() {
-  return !("Notification" in window) || Notification.permission !== "denied";
 }

@@ -24,10 +24,14 @@ let ratingsInfo = null;
 export async function loadSchools() {
   if (!cache) {
     cache = fetch(new URL("../data/schools.json", import.meta.url))
-      .then((r) => (r.ok ? r.json() : { schools: [] }))
+      .then((r) => {
+        if (!r.ok) throw new Error("Schools unavailable");
+        return r.json();
+      })
       .then((d) => {
         ratingsInfo = d.ratings || null;
-        return d.schools || [];
+        if (!Array.isArray(d.schools) || !d.schools.length) throw new Error("Schools unavailable");
+        return d.schools;
       })
       .catch(() => { cache = null; return []; });
   }
@@ -178,7 +182,7 @@ const matches = (s, f) => f === "all" || (f === "ib" ? s.ib || s.ibCandidate : f
 let map = null;
 
 /** Render the full-screen school map view into `container`. */
-export async function renderSchoolMap(container) {
+export async function renderSchoolMap(container, signal) {
   map?.remove();
   map = null;
   container.innerHTML = "";
@@ -204,12 +208,20 @@ export async function renderSchoolMap(container) {
   container.append(el(`<p class="small muted map-credit">School details from <a href="https://www2.yrdsb.ca/school-profiles" target="_blank" rel="noopener">YRDSB School Profiles</a>. High-school ratings (out of 10) from the <a href="https://www.compareschoolrankings.org/" target="_blank" rel="noopener">Fraser Institute</a> report card, 2023/24 — one measure based mostly on EQAO and OSSLT results. Map pins are approximate.</p>`));
 
   const [schools, mine] = await Promise.all([loadSchools(), mySchool()]);
+  if (signal?.aborted || !mapBox.isConnected) return;
+  if (!schools.length) {
+    mapBox.replaceChildren(el(`<div class="empty centered" role="status">The school list could not load. Check your connection.<button class="btn" type="button">Retry</button></div>`));
+    mapBox.querySelector("button").onclick = () => renderSchoolMap(container, signal);
+    return;
+  }
   let filter = "secondary";
   let L;
   try { L = await loadLeaflet(); } catch (err) { mapBox.innerHTML = `<div class="empty centered">${escapeHtml(err.message)}</div>`; }
 
   const markers = new Map();
-  if (L && container.isConnected) {
+  if (signal?.aborted || !mapBox.isConnected) return;
+  if (L) {
+    signal?.addEventListener("abort", () => { map?.remove(); map = null; }, { once: true });
     mapBox.innerHTML = "";
     const dark = getComputedStyle(document.documentElement).getPropertyValue("color-scheme").includes("dark") ||
       document.documentElement.dataset.theme === "dark" || document.documentElement.dataset.theme === "midnight";
@@ -240,7 +252,7 @@ export async function renderSchoolMap(container) {
     body.append(schoolCard(s));
     const current = readStudentData("my-school", "");
     const set = el(`<button class="btn ${current === s.id ? "secondary" : ""}" style="margin-top:14px">${current === s.id ? "✓ This is my school" : "Set as my school"}</button>`);
-    set.onclick = () => { setMySchool(s); closeSheet(); renderSchoolMap(container); };
+    set.onclick = () => { setMySchool(s); closeSheet(); renderSchoolMap(container, signal); };
     body.append(set);
     openSheet(s.name, body);
     if (map && s.lat) map.setView([s.lat, s.lng], Math.max(map.getZoom(), 14), { animate: true });
@@ -251,8 +263,9 @@ export async function renderSchoolMap(container) {
     const q = input.value.trim().toLowerCase();
     const shown = schools.filter((s) => matches(s, filter) && (!q || `${s.name} ${s.city} ${s.address}`.toLowerCase().includes(q)));
     if (filter === "top") shown.sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || a.name.localeCompare(b.name));
+    const matching = new Set(shown);
     for (const [s, m] of markers) {
-      if (shown.includes(s)) m.addTo(map); else m.remove();
+      if (matching.has(s)) m.addTo(map); else m.remove();
     }
     list.innerHTML = "";
     shown.slice(0, 60).forEach((s) => {

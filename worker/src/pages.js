@@ -1,10 +1,11 @@
 // Pages advanced-mode entry point. Deploy the sign-in service with the site so
 // a frontend release cannot depend on an out-of-date standalone Worker.
 import worker from './index.js';
+import { readJson } from './request-json.js';
 import { handleStore, withSavedMarks, storeConfigured, storeKeyKind, loadRow, readRow, savedCourses } from './store.js';
 import { handleNotes } from './notes.js';
 import { handleChat, chatConfigured } from './chat.js';
-import { loginBlocked, recordLoginFailure } from './login-limit.js';
+import { loginCounters, loginBlocked, recordLoginFailure } from './login-limit.js';
 import { openCredentialBox, revokeLogin, loginRevoked } from './vault.js';
 import { vaultKeys, idKey } from './keys.js';
 import { subjectFor } from './session.js';
@@ -12,18 +13,7 @@ import { subjectFor } from './session.js';
 /** A small JSON body read from a copy of the request; null if missing, over 8 KB or not JSON. */
 async function peekJson(request) {
   try {
-    const reader = request.clone().body?.getReader();
-    if (!reader) return null;
-    let text = '';
-    const decoder = new TextDecoder();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-      // The sign-in handler rejects bodies this large itself.
-      if (text.length > 8192) { await reader.cancel(); return null; }
-    }
-    return JSON.parse(text);
+    return await readJson(request.clone(), 8192);
   } catch { return null; }
 }
 const studentNumberIn = (body) => {
@@ -32,8 +22,7 @@ const studentNumberIn = (body) => {
 };
 
 /** The student number of a password sign-in (else ''). */
-async function passwordSignIn(request) {
-  const body = await peekJson(request);
+function passwordSignIn(body) {
   return typeof body?.password === 'string' && body.password ? studentNumberIn(body) : '';
 }
 
@@ -64,7 +53,9 @@ async function savedMarks(request, env) {
   const username = studentNumberIn(body);
   if (!username || typeof body.cred !== 'string') return json({ error: 'Sign in again.' }, 400);
   const opened = await openCredentialBox(vaultKeys(env), username, body.cred);
-  if (!opened || await loginRevoked(env.CHAT_LIMITS, opened.loginId)) {
+  const revoked = opened ? await loginRevoked(env.CHAT_LIMITS, opened.loginId).catch(() => null) : true;
+  if (revoked === null) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
+  if (revoked) {
     return json({ error: 'Please sign in again.', code: 'TA_CRED_EXPIRED' }, 401);
   }
   if (!storeConfigured(env)) return json({ courses: [], savedAt: null });
@@ -125,9 +116,13 @@ export default {
     if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405);
 
     // Limit wrong-password attempts so the site can't be used to guess passwords.
-    const student = await passwordSignIn(request);
+    const signInBody = await peekJson(request);
+    const student = passwordSignIn(signInBody);
     const address = request.headers.get('CF-Connecting-IP') || '';
-    if (student && await loginBlocked(env.CHAT_LIMITS, student, address)) {
+    const counters = student ? await loginCounters(env, student, address) : [];
+    const blocked = await loginBlocked(env.CHAT_LIMITS, counters).catch(() => null);
+    if (blocked === null) return json({ error: "Sign-in checks are unavailable. Try again shortly." }, 503);
+    if (blocked) {
       return json({ error: 'Too many wrong passwords. For your account\'s safety, wait an hour, then try again.', code: 'TA_TOO_MANY_ATTEMPTS' }, 429);
     }
 
@@ -157,11 +152,11 @@ export default {
     }
     result.headers.set('Cache-Control', 'no-store');
     if (student && result.status === 401) {
-      const counted = recordLoginFailure(env.CHAT_LIMITS, student, address).catch(() => {});
+      const counted = recordLoginFailure(env.CHAT_LIMITS, counters).catch(() => {});
       if (ctx?.waitUntil) ctx.waitUntil(counted); else await counted;
     }
     // Keep each student's last recorded marks in Supabase and fall back to them
     // when TeachAssist comes back empty.
-    return url.pathname === '/api/marks' ? withSavedMarks(result, env, ctx, preload) : result;
+    return url.pathname === '/api/marks' ? withSavedMarks(result, env, ctx, preload, signInBody?.quick === true) : result;
   },
 };

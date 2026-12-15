@@ -73,3 +73,13 @@ test("invalid arithmetic cannot execute code or return misleading values", () =>
     assert.throws(() => arithmetic(exp), exp);
   }
 });
+
+test("targets at exact boundaries and very small remaining weights", () => {
+  assert.equal(requiredGrade(90, 90.1, 1), 100);
+  const secured = calculatePlan({ kind: "required", current: 80, target: 72, remaining: 10 });
+  assert.match(secured.text, /already secured/);
+  assert.doesNotMatch(secured.text, /You need -/);
+  const small = calculatePlan({ kind: "required", current: 80, target: 80, remaining: 0.01 });
+  assert.match(small.text, /÷ 0\.01/);
+  assert.ok(Math.abs(small.value - 80) < 1e-8);
+});

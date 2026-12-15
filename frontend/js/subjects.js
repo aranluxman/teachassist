@@ -109,7 +109,7 @@ export function letterBadge(text, n) {
 /** Period / room / term dates, from the scraped row or the demo fields. */
 export function scheduleOf(course) {
   const text = [course?.name, course?.block, course?.room, course?.code].filter(Boolean).join(" ");
-  const block = /block\s*:\s*(P?\s*\d+)/i.exec(text)?.[1] || /period\s*(\d+)/i.exec(course?.block || "")?.[1] || "";
+  const block = /block\s*:\s*(P?\s*\d+)/i.exec(text)?.[1] || /^\s*(?:period|p)\s*(\d+)\b/i.exec(course?.block || "")?.[1] || "";
   const period = block ? `P${block.replace(/\D/g, "")}` : "";
   const room =
     /\brm\.?\s*([A-Za-z0-9-]+(?:\s+[A-Za-z]+)?)/i.exec(String(course?.name || ""))?.[1]?.replace(/\s+\d{4}.*$/, "") ||

@@ -210,11 +210,11 @@ test("course cards show the course name and a clean class code", () => {
     courseSubtitle({ code: "ENL1W-01", name: "English, Grade 9 (De-streamed)" }),
     "English, Grade 9 (De-streamed)",
   );
-  // No teacher / block / room row is rendered on the dashboard cards.
+  // Show the source before an optional teacher, leaving block and room in the detail view.
   assert.doesNotMatch(coursesJs, /cc-name|cc-meta/);
   assert.doesNotMatch(coursesJs, /c\.block|c\.room/);
   assert.match(coursesJs, /<b>\$\{escapeHtml\(title\)\}<\/b>/);
-  assert.match(coursesJs, /\[label, teacher(, [^\]]*)?\]/);
+  assert.match(coursesJs, /\[label, source, teacher\]/);
 });
 
 // ---------------------------------------------------------------------------

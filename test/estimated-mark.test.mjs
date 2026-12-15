@@ -63,3 +63,30 @@ test('French with weights from TeachAssist: only the weighted mini-test counts',
   // (100 + 100 + 80 + 87.5) / 4
   assert.equal(estimatedMark(c), 91.9);
 });
+
+test("a category report respects relative weights and ignores an unposted final", () => {
+  const category = (name, percent, weight) => ({ name, category: name, percent, weight });
+  const evaluations = [
+    category("Knowledge", 100, 10), category("Thinking", 60, 30),
+    category("Final/Culminating", 0, 30),
+  ];
+  assert.equal(displayMark({ evaluations }), 70);
+  assert.equal(displayMark({ evaluations, midterm: 88 }), 88);
+  assert.equal(displayMark({ evaluations: evaluations.slice(-1) }), null);
+  assert.equal(estimatedMark({ evaluations: [
+    { name: "Quiz", category: "Thinking", percent: 0, weight: 1 },
+    { name: "Test", category: "Thinking", percent: 90, weight: 2 },
+  ] }), 60, "actual assignment zeros still count");
+});
+
+test("a posted final uses course shares and a saved unposted final stays out", () => {
+  const term = { name: "Knowledge", category: "Knowledge", weight: 100, percent: 90 };
+  const final = { name: "Final/Culminating", category: "Final", weight: 30, percent: 0 };
+  assert.equal(displayMark({ evaluations: [term, final] }), 90);
+  const evaluations = [
+    { ...term, name: "Knowledge and understanding", summary: true, courseWeight: 70 },
+    { ...final, summary: true, courseWeight: 30, percent: 60 },
+  ];
+  assert.equal(displayMark({ evaluations }), 81);
+  assert.equal(displayMark({ evaluations, currentMark: 85 }), 85);
+});

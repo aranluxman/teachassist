@@ -28,6 +28,7 @@ test("notes save on the device, list newest first, and delete as tombstones", as
   assert.equal(getNote("note-aaaa1111"), null);
   assert.equal(readNotes().notes["note-aaaa1111"].deleted, true);
   assert.equal(readNotes().notes["note-aaaa1111"].body, "");
+  assert.doesNotMatch(JSON.stringify(readNotes().notes["note-aaaa1111"]), /Cell cycle|biology/);
 });
 
 test("the newer edit wins when the cloud copy comes back", async () => {
@@ -75,4 +76,33 @@ test("installed: no 'Install the App' row; volunteer hours have no upper limit",
   const vol = read("frontend/js/volunteer.js");
   assert.doesNotMatch(vol, /max="24"/);
   assert.doesNotMatch(vol, /entry\.hours > 24/);
+});
+
+test("edits made milliseconds apart survive a round-trip through Postgres timestamps", async () => {
+  const { mergeRemote } = await import("../frontend/js/notes-store.js");
+  const previous = { id: "fixture1", title: "old", updatedAt: "2026-11-10T10:00:00Z" };
+  const next = { ...previous, title: "new", updatedAt: "2026-11-10T10:00:00.005+00:00" };
+  const merged = mergeRemote({ notes: { fixture1: previous }, dirty: [] }, { notes: [next] });
+  assert.equal(merged.notes.fixture1.title, "new");
+  const same = mergeRemote(merged, { notes: [{ ...next, updatedAt: "2026-11-10T10:00:00.005Z" }] });
+  assert.deepEqual(same.dirty, []);
+});
+
+test("deleting a notebook moves notes together and leaves deleted notes alone", async () => {
+  const { ensureNotebooks, saveNotebooks, readNotes, saveNote, deleteNote } = await import("../frontend/js/notes-store.js");
+  const books = ensureNotebooks([{ code: "ENG", title: "English" }]);
+  const before = saveNote({ id: "note-abcd", notebook: "english", title: "Review" });
+  saveNote({ id: "note-dead", notebook: "english", title: "Removed" });
+  deleteNote("note-dead");
+  const write = localStorage.setItem;
+  let count = 0;
+  localStorage.setItem = (...args) => { count++; write(...args); };
+  saveNotebooks(books.filter(b => b.id !== "english"), "english");
+  assert.equal(count, 1);
+  const { notes, notebooks, notebooksDirty } = readNotes();
+  assert.equal(notebooks.length, 1);
+  assert.equal(notebooksDirty, true);
+  assert.equal(notes["note-abcd"].notebook, "general");
+  assert.ok(Date.parse(notes["note-abcd"].updatedAt) > Date.parse(before.updatedAt));
+  assert.equal(notes["note-dead"].deleted, true);
 });

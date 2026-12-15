@@ -409,7 +409,13 @@ html[data-mode] .g-hero-num .g-pct {
   font-weight: 800;
   letter-spacing: -0.04em;
 }
+/* Keep text above the translucent disc that extends below the gauge. */
+html[data-mode] .g-hero :is(.g-caption, .g-level) {
+  position: relative;
+  z-index: 1;
+}
 html[data-mode] .g-hero .g-caption {
+  color: var(--glass-text-2, var(--text));
   margin-top: 22px;
   font-size: calc(19px * var(--ts, 1));
   font-weight: 600;
@@ -423,14 +429,14 @@ html[data-mode] .g-level {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0) 60%),
     color-mix(in srgb, var(--accent) 15%, var(--card-solid));
-  color: color-mix(in srgb, var(--accent) 80%, var(--text));
+  color: color-mix(in srgb, var(--accent) 35%, var(--text));
   font: 700 calc(18px * var(--ts, 1))/1.2 var(--font);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 html[data-mode="dark"] .g-level {
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   background: color-mix(in srgb, var(--accent) 18%, var(--card-solid));
-  color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 35%, var(--text));
 }
 
 /* ── Marks: the face from the mockups, even-width digits ────────────────── */

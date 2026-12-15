@@ -11,16 +11,18 @@ A missing or invalid POST body is rejected, never replaced with owner secrets.
 All responses use `Cache-Control: no-store`. Browser requests are restricted to
 `DASHBOARD_ORIGIN`, currently `https://ta.intelligentautomations.ca`.
 
-Successful student sign-ins return an `X-TeachAssist-Session` header containing
-a one-hour session for cloud saving (`/api/store`). It is signed using the
-server-side `API_KEY` secret, carries only a one-way student id (no number or
-credentials), and is sent by the frontend as a Bearer token. The API key is
-never sent to students. Without that secret, marks sign-in still works but cloud
-saving is unavailable.
+With cloud saving configured, a successful student sign-in returns an
+`X-TeachAssist-Session` token for backups, notes and optional chat. It
+expires after one hour. The Worker signs it with `SESSION_SECRET` or the
+`API_KEY` fallback. It includes a one-way student ID, a random login ID,
+an expiry and a nonce. Treat the token and sealed credential as private.
 
 The main website now bundles this implementation into `frontend/_worker.js` so
 student sign-in deploys with Cloudflare Pages. It does not need a separate Worker
-deployment or any API key for sign-in. `src/pages.js` permits same-origin student
+deployment. The web client requires a server-side `VAULT_SECRET` or its existing
+`API_KEY` fallback to seal a login. An unconfigured server can return marks to
+a direct request, but the dashboard refuses to save a plaintext password.
+`src/pages.js` permits same-origin student
 routes only and never passes owner credentials or the owner cache into the handler.
 It also works on Pages preview domains.
 
@@ -231,19 +233,16 @@ and "no mark" strands:
 npm test
 ```
 
-If you paste a snippet of your own page HTML into `test/run.mjs`, you can confirm
-your selector/constant tweaks before deploying.
+Use invented course records for parser fixtures. Keep real reports, tokens,
+cookies, student numbers, request bodies and teacher feedback out of logs,
+issues and tests.
 
 ## Security notes
 
-- Credentials are read only from `env.TA_USERNAME` / `env.TA_PASSWORD` (Worker
-  secrets). The password is never logged and never returned; error messages are
-  scrubbed before they leave the Worker.
-- Optional `API_KEY` shared-secret header (constant-time compared) so only you
-  can call the endpoint.
-- CORS is restricted to the single `DASHBOARD_ORIGIN`.
-- Set `DEBUG = true` in `src/index.js` for structural logs in `wrangler tail`
-  (counts only — never credentials, cookies or page contents).
+- Standalone owner credentials and cache routes are separate from Pages.
+  Keep the API key gate enabled for standalone owner requests.
+- Student backup operations validate a signed session and its login ID.
+  Keep production secrets out of preview builds.
 
 ## Files
 
@@ -261,16 +260,24 @@ Pages project settings (Settings → Variables and Secrets). Add every key as a 
 
 | Name | Purpose |
 | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_SERVICE_KEY` | Supabase **secret** key (`sb_secret_…`). Cloud saving uses it to call `ta_load`/`ta_save` |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Old fallback only. It stops working once `supabase/lock-functions.sql` has run |
-| `API_KEY` | Each student's one-way id (it files their saved data in Supabase), plus the owner key for the standalone Worker. **Never change it**, or saved data detaches from students |
+| `SUPABASE_URL` | Supabase project URL. Also accepts `NEXT_PUBLIC_SUPABASE_URL` |
+| `SUPABASE_SERVICE_KEY` | Supabase **secret** key (`sb_secret_…`). Keep this in the server secret store. The Worker sends opaque secrets only as `apikey` and supports legacy `service_role` JWTs |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Recognized for setup diagnostics only. A publishable key cannot enable cloud saving |
+| `API_KEY` | Each student's one-way id (it files their saved data in Supabase), plus the owner key for the standalone Worker. Plan a migration before rotation so existing backups remain accessible |
 | `SESSION_SECRET` | Signs one-hour session tokens. Falls back to `API_KEY` until set |
 | `VAULT_SECRET` | Seals saved logins. Falls back to `API_KEY` until set; boxes sealed with `API_KEY` still open, so adding it signs nobody out |
-| `CHAT_LIMITS` (KV binding) | Wrong-password counts and signed-out logins |
+| `CHAT_LIMITS` (KV binding) | Short-lived sign-in counters, signed-out login IDs and chat usage |
 
-`GET /api/status` shows which settings are present and which kind of Supabase key is in use (`SUPABASE_KEY_TYPE`), never their values. Each sign-in saves the student's latest marks; if TeachAssist later returns no marks, the last saved ones are shown and labelled "Last saved marks". Dreams and goals sync through `/api/store`.
+`GET /api/status` shows which settings are present and which kind of Supabase key is in use (`SUPABASE_KEY_TYPE`), never their values. Full successful refreshes can update saved marks. Quick sign-ins and failed backup reads leave the previous copy intact.
 
 **Locking the database functions:** once `/api/status` on the live site shows `"SUPABASE_KEY_TYPE": "secret"`, run `supabase/lock-functions.sql` in the Supabase SQL editor. Running it earlier stops cloud saving until the secret key is set.
 
-**Sign-out:** `POST /api/signout` with `{ username, cred }` cancels that saved login (every copy of the box) by putting its login id on the revoked list in `CHAT_LIMITS`. The app calls it when a student taps Sign Out.
+**Sign-out and session expiry**
+
+Bind `CHAT_LIMITS` to KV for persistent cancellation. When the browser
+successfully sends `POST /api/signout`, the Worker records the random login ID
+for up to 181 days. The same ID is signed into new one-hour tokens. Backup,
+notes, calendar and assistant requests check that login. Other logins on
+other devices are independent. Older tokens refresh the next time they are
+used. Sign-out clears the local login even when offline. Server cancellation
+depends on connectivity, KV availability and propagation.

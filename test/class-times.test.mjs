@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { scheduleOf } from "../frontend/js/subjects.js";
 import { classRange, classTime, fmtClock, googleCalendarUrl, parseClock, periodTimes, toInputTime } from "../frontend/js/class-times.js";
 
 const clock = (t) => `${fmtClock(t.start)}-${fmtClock(t.end)}`;
@@ -89,4 +90,20 @@ test("periodTimes splits a 5-period day evenly when no lunch period is known", (
 test("classTime estimates period 5 when the day has five periods", () => {
   assert.equal(clock(classTime("TDJ2O1-1", "P5", "8:45 AM - 3:05 PM", { count: 5, lunch: 3 })), "1:50-3:05");
   assert.equal(clock(classTime("TDJ2O1-1", "P4", "8:45 AM - 3:05 PM")), "1:50-3:05");
+});
+
+test("clock input rejects partial or impossible times and understands compact periods", () => {
+  for (const value of ["25:15", "100:15", "10:300", "00:10 AM", "15:10 PM", "day 3:12"]) {
+    assert.equal(parseClock(value), null, value);
+  }
+  assert.equal(scheduleOf({ code: "MAT1", block: "P3" }).period, "P3");
+});
+
+test("a calendar export never ends before its first meeting", () => {
+  const range = classRange(null, new Date(2027, 5, 29));
+  assert.ok(range.last >= range.first);
+  const event = { title: "Class", start: 570, end: 555 };
+  assert.equal(googleCalendarUrl(event), "");
+  const weekend = { start: Date.UTC(2026, 8, 5), end: Date.UTC(2026, 8, 6) };
+  assert.equal(googleCalendarUrl({ ...event, end: 600, term: weekend }), "");
 });

@@ -12,6 +12,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="TA Dashboard" />
     <title>TeachAssist Dashboard</title>
+    <meta name="description" content="Review your YRDSB courses, marks, assignments and study plans in your personal TeachAssist dashboard." />
+    <meta name="robots" content="noindex, nofollow" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icons/icon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -42,7 +44,7 @@
     <div class="shell">
       <!-- Each "screen" is rendered into by a JS module. Only one is visible. -->
       <main id="screen-courses" class="screen">
-        <div class="center-loader"><span class="spinner"></span></div>
+        <div class="center-loader" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading dashboard…</span></div>
       </main>
       <main id="screen-profile" class="screen hidden"></main>
       <main id="screen-detail" class="screen hidden"></main>
@@ -50,25 +52,25 @@
       <main id="screen-dreams" class="screen hidden"></main>
       <main id="screen-settings" class="screen hidden"></main>
 
-      <nav class="tabbar" id="tabbar">
+      <nav class="tabbar" id="tabbar" aria-label="Main navigation">
         <button data-tab="courses" class="active">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v15H5.5A1.5 1.5 0 0 0 4 20.5z" />
             <path d="M20 5.5A1.5 1.5 0 0 0 18.5 4H13v15h5.5A1.5 1.5 0 0 1 20 20.5z" />
           </svg>
           Courses
         </button>
         <button data-tab="guidance">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="9" cy="8" r="3" />
             <path d="M3.5 20a5.5 5.5 0 0 1 11 0" />
             <path d="M16 4.5a3 3 0 0 1 0 6M20.5 20a5.5 5.5 0 0 0-4-5.3" />
           </svg>
           Guidance
         </button>
-        <button data-tab="dreams"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg>Dreams</button>
+        <button data-tab="dreams"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg>Dreams</button>
         <button data-tab="settings">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H10a1.7 1.7 0 0 0 1-1.6V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V10a1.7 1.7 0 0 0 1.6 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
           </svg>

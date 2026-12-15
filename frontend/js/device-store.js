@@ -25,12 +25,32 @@ export function setSharedDevice(on) {
   try {
     if (on) sessionStorage.setItem(FLAG, "1");
     else sessionStorage.removeItem(FLAG);
+    if (on && !isSharedDevice()) throw new Error();
   } catch {
-    /* no sessionStorage: stays on normal device storage */
+    // Never silently switch a shared-computer login to persistent storage.
+    throw new Error("Browser storage is blocked. Allow storage for this tab before signing in.");
   }
 }
 
 /** The storage to use for this student's data right now. */
 export function deviceStore() {
   return isSharedDevice() ? sessionStorage : localStorage;
+}
+
+/** Check access before showing a login or starting a protected dashboard. */
+export function storageAvailable() {
+  try {
+    // Reading these properties can itself throw when site storage is disabled.
+    localStorage.getItem(FLAG);
+    sessionStorage.getItem(FLAG);
+    return true;
+  } catch { return false; }
+}
+
+/** New demo visits are tab-only. Honour a demo already open in an older version. */
+export function demoSession() {
+  try {
+    return globalThis.sessionStorage?.getItem("ta_demo_mode") === "1" ||
+      localStorage.getItem("ta_demo_mode") === "1";
+  } catch { return false; }
 }

@@ -7,11 +7,13 @@ import { readStudentData, writeStudentData } from './student-store.js';
  */
 export const realMark = (n) => (Number.isFinite(n) && n > 0 ? n : null);
 
-/** Older snapshots may hold a 0%: drop it and recompute that day's average. */
+/** Keep explicit zero estimates. Older untyped zeroes were course placeholders. */
 function withoutZeroMarks(s) {
   const marks = Object.values(s.marks);
   if (!marks.includes(0) && s.overall !== 0) return s;
-  const clean = Object.fromEntries(Object.entries(s.marks).map(([code, m]) => [code, realMark(m)]));
+  const clean = Object.fromEntries(Object.entries(s.marks).map(([code, m]) => [
+    code, m === 0 && s.kinds?.[code] === "estimate" ? 0 : realMark(m),
+  ]));
   const real = Object.values(clean).filter((m) => m != null);
   return { ...s, marks: clean, overall: real.length ? real.reduce((a, b) => a + b, 0) / real.length : null };
 }
@@ -29,8 +31,16 @@ function itemPercent(e) {
   const strands = Array.isArray(e?.strands) ? e.strands.map((s) => s?.percent).filter(Number.isFinite) : [];
   return strands.length ? strands.reduce((a, b) => a + b, 0) / strands.length : null;
 }
+/** Older backups predate the summary flag and use a shorter final category. */
+export function categorySummary(evals) {
+  return Array.isArray(evals) && evals.length > 0 && evals.every((e) =>
+    e?.category && !e.strands?.length && (e.summary === true || e.name === e.category ||
+      (e.category === "Final" && e.name === "Final/Culminating")));
+}
+
 /** A course's assessments in compact form. Duplicate names get #2, #3… */
 export function courseItems(course) {
+  if (categorySummary(course?.evaluations)) return [];
   const seen = new Map();
   return (Array.isArray(course?.evaluations) ? course.evaluations : []).flatMap((e) => {
     const name = String(e?.name || "").trim().slice(0, 120);
@@ -94,10 +104,17 @@ export function readHistory(source) {
   const rows = readStudentData(`history:${source}`, []);
   return Array.isArray(rows) ? rows.filter(s => s && Number.isFinite(Date.parse(s.date)) && s.marks && typeof s.marks === 'object').slice(-60).map(withoutZeroMarks) : [];
 }
+/** Older snapshots have no term metadata. Ignore those taken before this course began. */
+export function inSnapshotTerm(snapshot, code, start) {
+  if (!Number.isFinite(start)) return true;
+  const recorded = snapshot.terms?.[code];
+  return Number.isFinite(recorded) ? recorded === start : Date.parse(snapshot.date) >= start;
+}
+
 export function snapshotChanges(previous, current) {
   if (!previous) return [];
   return Object.entries(current.marks).flatMap(([code, mark]) => {
-    if (!Object.hasOwn(previous.marks, code)) return [];
+    if (!Object.hasOwn(previous.marks, code) || !inSnapshotTerm(previous, code, current.terms?.[code])) return [];
     const before = previous.marks[code];
     if (Number.isFinite(before) && mark === null) return [{ code, kind: 'unavailable', before, mark }];
     if (Number.isFinite(mark) && (before === null || (Number.isFinite(before) && Math.abs(mark - before) >= 0.05)))

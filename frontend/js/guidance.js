@@ -8,6 +8,7 @@
 
 import { teacherSearch, examCalculator, profilePhoto, profileSchool } from "./profile.js";
 import { preferences } from "./personalization.js";
+import { splitByTerm } from "./term.js";
 import { openSchedule } from "./schedule.js";
 import { el, escapeHtml, courseLabel } from "./courses.js";
 import { iconTile, GLYPHS } from "./ui-kit.js";
@@ -72,11 +73,11 @@ export function linkRow(item) {
   const kind = KIND[item.kind] || KIND.board;
   const row = el(`
     <div class="link-row-wrap">
-      <a class="link-row" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">
+      <a class="link-row" href="${escapeHtml(item.url)}" target="_blank" rel="noopener" aria-label="${escapeHtml(item.label)} (opens in a new tab)">
         <span class="link-icon tone-${item.kind}" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${kind.svg}</svg></span>
         <span class="link-text"><b>${escapeHtml(item.label)}</b><small>${escapeHtml(item.sub)}</small><small class="link-host">${escapeHtml(kind.label)} · ${escapeHtml(host(item.url))} ↗</small></span>
       </a>
-      ${item.call ? `<div class="link-actions"><a class="chip" href="${item.call}">${icon("phone", 14)} Call</a><a class="chip" href="${item.text}">Text</a></div>` : ""}
+      ${item.call ? `<div class="link-actions"><a class="chip" href="${item.call}" aria-label="Call ${escapeHtml(item.label)}">${icon("phone", 14)} Call</a><a class="chip" href="${item.text}" aria-label="Text ${escapeHtml(item.label)}">Text</a></div>` : ""}
     </div>`);
   return row;
 }
@@ -125,7 +126,7 @@ function profileCard(school) {
   const card = el(`<section class="gh-glass gh-profile">
     <span class="gh-avatar">${photo ? `<img src="${photo}" alt="">` : HUB_ICONS.person}</span>
     <span class="gh-who"><b>${escapeHtml(name)}</b><small>${escapeHtml(sub)}</small></span>
-    <button type="button" class="gh-pill" data-edit>${HUB_ICONS.pencil}<span>Edit Profile</span>${GLYPHS.chevron}</button>
+    <button type="button" class="gh-pill" data-edit aria-label="Edit Profile">${HUB_ICONS.pencil}<span>Edit Profile</span>${GLYPHS.chevron}</button>
   </section>`);
   card.querySelector("[data-edit]").onclick = () => window.AppNav.toProfile();
   return card;
@@ -226,9 +227,10 @@ function mySchoolRow(school) {
 }
 
 /** Render the Guidance screen. */
-export async function renderGuidance(container) {
+export async function renderGuidance(container, signal) {
   container.innerHTML = "";
   const school = await mySchool().catch(() => null);
+  if (signal?.aborted) return;
 
   const hub = el(`<div class="gh-hub"></div>`);
   // Tools grouped by purpose (School · Planning), then GPA, with Notes and
@@ -270,9 +272,10 @@ function gpaCard() {
 
 function fillGpa(card, courses) {
   card.removeAttribute("aria-busy");
-  const rows = (courses || [])
+  const visible = preferences().currentTermOnly ? splitByTerm(courses || []).current : courses || [];
+  const rows = visible
     .map((c) => ({ code: courseLabel(c), mark: displayMark(c) }))
-    .filter((r) => r.mark != null);
+    .filter((r) => gpaFor(r.mark) != null);
   const g = computeGpa(rows.map((r) => r.mark));
   const value = card.querySelector(".gh-gpa-value b");
   const sub = card.querySelector(".gh-gpa-sub");

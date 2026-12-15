@@ -107,6 +107,25 @@ export function arcGauge(percent, { id = "g" } = {}) {
   </svg>`;
 }
 
+/** Roving keyboard focus for tab lists whose buttons activate on click. */
+export function keyboardTabs(list) {
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  list.addEventListener("keydown", (event) => {
+    const index = tabs.indexOf(event.target);
+    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0, End: tabs.length - 1,
+    }[event.key];
+    if (!Number.isInteger(next)) return;
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
+  return tabs;
+}
+
 /**
  * Turn `track` (a row of .g-page panels) into a swipeable pager and add dots.
  * Dots are real buttons, so keyboard and screen-reader users can switch too.

@@ -4,7 +4,7 @@
 // One tinted glass card per class, in period order: course code, name, class
 // time and room, with the current mark in a pill. Two glass capsules sit at
 // the bottom: Add to Calendar (each class as a Google Calendar event that
-// repeats every school day) and Manage Courses (rename a course, fix its room
+// repeats on weekdays) and Manage Courses (rename a course, fix its room
 // or its start/end time). Times come from js/class-times.js.
 // ============================================================================
 
@@ -12,16 +12,15 @@ import { closeSheet, courseLabel, courseSubtitle, courseTitle, el, escapeHtml, o
 import { GLYPHS, glassButton, pct } from "./ui-kit.js";
 import { fullCode, scheduleOf, subjectStyle } from "./subjects.js";
 import { courseName, roomLabel } from "./course-names.js";
-import { displayMark } from "./ta-client.js";
+import { displayMark, loginScope } from "./ta-client.js";
 import { mySchool } from "./schools.js";
-import { readStudentData, writeStudentData } from "./student-store.js";
 import {
   DEFAULT_BELL_TIMES,
   classTime,
   courseOverride,
   fmtClock,
   googleCalendarUrl,
-  classRange,
+  parseClock,
   periodNumber,
   periodTimes,
   saveCourseOverride,
@@ -68,19 +67,21 @@ const pill = (mark) => pct(mark).replace(/\.0(?=<small>)/, "");
 
 /** The Class Schedule sheet. `onEdit` runs after Manage Courses changed something. */
 export async function openSchedule(courses, { onEdit } = {}) {
+  const scope = loginScope(), from = location.hash;
   const school = await mySchool().catch(() => null);
+  if (scope !== loginScope() || from !== location.hash) return;
   const bellTimes = school?.bellTimes || DEFAULT_BELL_TIMES;
   const rows = scheduleRows(courses, bellTimes);
 
-  const body = el(`<div class="sched"><div class="sched-list" role="list"></div></div>`);
+  const body = el(`<div class="sched"><div class="sched-list"></div></div>`);
   const list = body.querySelector(".sched-list");
   rows.forEach(({ c, code, name, room, time, n }, i) => {
     const s = subjectStyle(c.code);
     const mark = displayMark(c);
-    // Lunch (or a course with nothing posted) has no detail page to open.
-    const opens = mark != null || (c.evaluations || []).length > 0;
+    // Timetable details are useful even before the first mark is posted.
+    const opens = !/^LUNCH/i.test(code);
     const card = el(`
-      <button type="button" class="sched-card" role="listitem" style="--tint:${s.tint};--b-from:${s.from};--b-to:${s.to}">
+      <button type="button" class="sched-card" ${opens ? "" : "disabled"} style="--tint:${s.tint};--b-from:${s.from};--b-to:${s.to}">
         <span class="sched-icon" aria-hidden="true">${s.icon}</span>
         <span class="sched-main">
           <b>${escapeHtml(code)}</b>
@@ -114,35 +115,43 @@ export async function openSchedule(courses, { onEdit } = {}) {
       <button type="button" class="sched-action" data-calendar>${GLYPHS.calendar}<span>Add to Calendar</span></button>
       <button type="button" class="sched-action" data-manage>${GLYPHS.sliders}<span>Manage Courses</span></button>
     </div>`);
-  body.appendChild(actions);
+  if (rows.length) body.appendChild(actions);
+  const message = el('<p class="sched-note" role="status" hidden></p>');
+  body.append(message);
 
   const { sheet } = openSheet("Class Schedule", body, {
     className: "sheet-tall sheet-glass sheet-sched",
     left: glassButton("close", "Close", "data-close"),
-    right: glassButton("share", "Share schedule", "data-share"),
+    right: rows.length ? glassButton("share", "Share schedule", "data-share") : "",
   });
   const back = () => openSchedule(courses, { onEdit });
-  actions.querySelector("[data-calendar]").addEventListener("click", () => openAddToCalendar(rows, back));
-  actions.querySelector("[data-manage]").addEventListener("click", () => openManageCourses(courses, bellTimes, back, onEdit));
+  const manage = (index) => openManageCourses(courses, bellTimes, back, onEdit, index);
+  actions.querySelector("[data-calendar]").addEventListener("click", () => openAddToCalendar(rows, back, manage));
+  actions.querySelector("[data-manage]").addEventListener("click", () => manage());
 
-  sheet.querySelector("[data-share]").addEventListener("click", async (e) => {
+  const share = sheet.querySelector("[data-share]");
+  share?.addEventListener("click", async () => {
+    message.hidden = true;
     const text = rows.map(({ code, name, room, time }) => [timeText(time), code, name, roomLabel(room)].filter(Boolean).join(" · ")).join("\n");
     const shareText = `My class schedule\n${text}`;
     try {
       if (navigator.share) await navigator.share({ title: "Class Schedule", text: shareText });
       else {
         await navigator.clipboard.writeText(shareText);
-        e.currentTarget.classList.add("g-done");
+        share.classList.add("g-done");
+        message.textContent = "Schedule copied to your clipboard.";
+        message.hidden = false;
       }
-    } catch {
-      /* cancelled */
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      message.textContent = "Couldn’t share your schedule. Check browser permissions and try again.";
+      message.hidden = false;
     }
   });
 }
 
 /** Add to Calendar: one Google Calendar event per class, repeating Mon–Fri. */
-function openAddToCalendar(rows, back) {
-  const added = new Set(readStudentData("calendar-added", []));
+function openAddToCalendar(rows, back, manage) {
   const body = el(`<div class="sched"><div class="sched-list" role="list"></div></div>`);
   const list = body.querySelector(".sched-list");
   rows.forEach(({ c, code, name, room, term, period, time }, i) => {
@@ -166,24 +175,16 @@ function openAddToCalendar(rows, back) {
         </span>
         ${
           url
-            ? `<a class="sched-add" href="${escapeHtml(url)}" target="_blank" rel="noopener" aria-label="Add ${escapeHtml(code)} to Google Calendar">${added.has(code) ? `${GLYPHS.check}Added` : "Add"}</a>`
-            : `<button type="button" class="sched-add" data-fix>Set time</button>`
+            ? `<a class="sched-add" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${escapeHtml(code)} in Google Calendar">Open</a>`
+            : time ? `<span>No weekdays in term</span>` : `<button type="button" class="sched-add" data-fix aria-label="Set time for ${escapeHtml(code)}">Set time</button>`
         }
       </div>`);
     row.style.setProperty("--m-i", String(i));
-    row.querySelector("a.sched-add")?.addEventListener("click", (e) => {
-      added.add(code);
-      writeStudentData("calendar-added", [...added]);
-      e.currentTarget.innerHTML = `${GLYPHS.check}Added`;
-      e.currentTarget.classList.add("is-added");
-    });
-    row.querySelector("[data-fix]")?.addEventListener("click", () => back());
-    if (added.has(code)) row.querySelector(".sched-add")?.classList.add("is-added");
+    row.querySelector("[data-fix]")?.addEventListener("click", () => manage(i));
     list.appendChild(row);
   });
-  const until = classRange(rows.find((r) => r.term)?.term || null).last;
   body.insertBefore(
-    el(`<p class="sched-note sched-note-top">${GLYPHS.calendar}<span>Opens Google Calendar with the class repeating every school day until ${escapeHtml(until.toLocaleDateString(undefined, { month: "long", day: "numeric" }))}. Tap Save there, then come back for the next one.</span></p>`),
+    el(`<p class="sched-note sched-note-top">${GLYPHS.calendar}<span>Open a class to send its name, code, room and times to Google Calendar. Check the dates and tap Save there. Classes repeat on weekdays, including holidays and PA days. Missing term dates are estimated.</span></p>`),
     list,
   );
   openSheet("Add to Calendar", body, {
@@ -193,7 +194,7 @@ function openAddToCalendar(rows, back) {
 }
 
 /** Manage Courses: rename a course, fix its room, start and end time. */
-function openManageCourses(courses, bellTimes, back, onEdit) {
+function openManageCourses(courses, bellTimes, back, onEdit, focusIndex) {
   let changed = false;
   const layout = dayLayout(courses);
   const body = el(`<div class="sched manage-list"></div>`);
@@ -217,21 +218,42 @@ function openManageCourses(courses, bellTimes, back, onEdit) {
         </header>
         <label class="manage-field manage-wide"><span>Name</span><input data-k="name" type="text" maxlength="60" autocomplete="off" placeholder="${escapeHtml(defaults.name || "Course name")}" value="${escapeHtml(o.name || "")}"></label>
         <label class="manage-field manage-wide"><span>Room</span><input data-k="room" type="text" maxlength="20" autocomplete="off" placeholder="${escapeHtml(defaults.room || "e.g. 302")}" value="${escapeHtml(o.room || "")}"></label>
-        <label class="manage-field"><span>Starts</span><input data-k="start" type="time" step="300" value="${escapeHtml(o.start || (est ? toInputTime(est.start) : ""))}"></label>
-        <label class="manage-field"><span>Ends</span><input data-k="end" type="time" step="300" value="${escapeHtml(o.end || (est ? toInputTime(est.end) : ""))}"></label>
+        <label class="manage-field"><span>Starts</span><input data-k="start" type="time" step="60" value="${escapeHtml(o.start || (est ? toInputTime(est.start) : ""))}"></label>
+        <label class="manage-field"><span>Ends</span><input data-k="end" type="time" step="60" value="${escapeHtml(o.end || (est ? toInputTime(est.end) : ""))}"></label>
       </section>`);
     card.style.setProperty("--m-i", String(i));
     const reset = card.querySelector(".manage-reset");
+    const status = el('<p class="manage-wide" role="alert" hidden></p>');
+    card.append(status);
+    const starts = card.querySelector("[data-k=start]");
+    const ends = card.querySelector("[data-k=end]");
+    const save = (patch) => {
+      const ok = saveCourseOverride(code, patch);
+      status.hidden = ok;
+      if (!ok) {
+        status.textContent = "Couldn’t save this change. Check available browser storage.";
+        return false;
+      }
+      changed = true;
+      reset.hidden = !Object.keys(courseOverride(code)).length;
+      return true;
+    };
     card.querySelectorAll("input").forEach((input) =>
       input.addEventListener("input", () => {
-        saveCourseOverride(code, { [input.dataset.k]: input.value.trim() });
-        changed = true;
-        reset.hidden = !Object.keys(courseOverride(code)).length;
+        if (input === starts || input === ends) {
+          const start = parseClock(starts.value) ?? est?.start;
+          const end = parseClock(ends.value) ?? est?.end;
+          if (start != null && end != null && start >= end) {
+            status.hidden = false;
+            status.textContent = "End time must be after start time. Times have not been saved.";
+            return;
+          }
+          save({ start: starts.value, end: ends.value });
+        } else save({ [input.dataset.k]: input.value.trim() });
       }),
     );
     reset.addEventListener("click", () => {
-      saveCourseOverride(code, { name: "", room: "", start: "", end: "" });
-      changed = true;
+      if (!save({ name: "", room: "", start: "", end: "" })) return;
       card.querySelectorAll("input[type=text]").forEach((x) => (x.value = ""));
       card.querySelector("[data-k=start]").value = est ? toInputTime(est.start) : "";
       card.querySelector("[data-k=end]").value = est ? toInputTime(est.end) : "";
@@ -245,4 +267,5 @@ function openManageCourses(courses, bellTimes, back, onEdit) {
     left: glassButton("back", "Back to schedule", "data-back"),
     onClose: () => changed && onEdit?.(),
   }).sheet.querySelector("[data-back]").addEventListener("click", back);
+  if (Number.isInteger(focusIndex)) body.querySelectorAll("[data-k=start]")[focusIndex]?.focus();
 }

@@ -6,11 +6,12 @@
 // student subject carried in their session token, so no student number is stored.
 // The table has row-level security on and no public policies.
 //   NEXT_PUBLIC_SUPABASE_URL (or SUPABASE_URL)
-//   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (or SUPABASE_SERVICE_KEY)
+//   SUPABASE_SERVICE_KEY (server secret only)
 // ============================================================================
 
+import { readJson } from './request-json.js';
 import { readSessionWith } from './session.js';
-import { sessionKeys } from './keys.js';
+import { sessionKeys, studentSession } from './keys.js';
 
 const MAX_MARKS_JSON = 300000;
 const MAX_BODY = 60000;
@@ -18,17 +19,11 @@ const MAX_BODY = 60000;
 const json = (body, status = 200, headers = {}) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 
-// The table itself is locked (RLS on, no policies); all access goes through
-// two SECURITY DEFINER functions (ta_load / ta_save) that only accept a
-// student's one-way subject id. Use the secret key: once
-// supabase/lock-functions.sql has run, the publishable key can't call them.
+// Public key names are recognized only for configuration diagnostics.
+// Supabase RPC access requires the server secret, including for legacy JWTs.
 const apiKey = (env) => env.SUPABASE_SERVICE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || '';
 
-/**
- * Which kind of Supabase key cloud saving uses: "secret", "publishable" or
- * "none" — never the key itself. Once this reads "secret" on the live site,
- * the public roles can lose access to ta_load / ta_save (see supabase/).
- */
+/** Report the kind of key present without returning any key material. */
 export function storeKeyKind(env) {
   const key = apiKey(env);
   if (!key) return 'none';
@@ -41,12 +36,17 @@ export function storeKeyKind(env) {
   } catch { return 'unknown'; }
 }
 const baseUrl = (env) => (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
-export const storeConfigured = (env) => !!(baseUrl(env) && apiKey(env) && env.API_KEY);
+export const storeConfigured = (env) => !!(baseUrl(env) && env.SUPABASE_SERVICE_KEY && storeKeyKind(env) === "secret" && env.API_KEY);
 
 export async function rpc(env, name, args) {
+  if (!storeConfigured(env)) throw new Error("Cloud saving is not configured");
+  const serviceKey = env.SUPABASE_SERVICE_KEY;
+  // New opaque secrets are API keys, not JWT bearer tokens.
+  const headers = { apikey: serviceKey, "Content-Type": "application/json" };
+  if (!serviceKey.startsWith("sb_secret_")) headers.Authorization = `Bearer ${serviceKey}`;
   return fetch(`${baseUrl(env)}/rest/v1/rpc/${name}`, {
     method: 'POST',
-    headers: { apikey: apiKey(env), Authorization: `Bearer ${apiKey(env)}`, 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(8000),
   });
@@ -108,12 +108,20 @@ export function withoutZeroMarks(c) {
  * Worth keeping: a real mark, or posted assessments (TeachAssist can list
  * marked work while hiding the course mark, and the app estimates it).
  */
-const hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+const hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && (
+  e.percent > 0 || (e.percent === 0 && Array.isArray(e.strands) && e.strands.some((s) =>
+    s?.percent === 0 && s.mark === 0 && Number.isFinite(s.outOf) && s.outOf > 0))
+));
 export const hasData = (c) => hasMark(c) || hasWork(c);
 
 /** Saved courses that still have a real mark or posted assessments, cleaned of old 0% values. */
 export function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];
+}
+
+// Course codes can be reused. Match the start date, even if an end date changes.
+function termStart(c) {
+  return /(\d{4}-\d{2}-\d{2})\s*~\s*\d{4}-\d{2}-\d{2}/.exec([c.name, c.term, c.dates, c.code].join(" "))?.[1] || "";
 }
 
 /**
@@ -125,13 +133,12 @@ export function savedCourses(saved) {
  * `stale` says the whole answer is the saved copy (TeachAssist had no marks).
  */
 export function mergeMarks(fresh, saved) {
-  const now = Array.isArray(fresh) ? fresh.map(withoutZeroMarks) : [];
+  const now = Array.isArray(fresh) ? fresh.filter(Boolean).map(withoutZeroMarks) : [];
   const old = savedCourses(saved);
-  if (!now.some(hasData)) return old.length ? { courses: old, stale: true } : { courses: now, stale: false };
-  // One course falling back (a 0% or a blank) is flagged on that course only;
-  // the rest are live, so the screen still reads "Updated just now".
+  if (!now.length) return { courses: old, stale: !!old.length };
+  // The new timetable still matters before the first task has been graded.
   const courses = now.map((c) => {
-    const before = old.find((o) => o.code === c.code);
+    const before = old.find((o) => c.code && o.code === c.code && termStart(o) === termStart(c));
     if (!before) return c;
     // Neither a report that failed to load (reportError) nor a teacher hiding
     // the course ("Please see teacher") may wipe the assignments we had. A live
@@ -152,7 +159,8 @@ export function mergeMarks(fresh, saved) {
   // Kept courses are flagged `saved` so the app can say the mark is from
   // TeachAssist's past, without marking the whole screen as a saved copy.
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
-  return { courses: [...courses, ...gone], stale: false };
+  const stale = !now.some(hasData) && courses.every((c) => c.saved);
+  return { courses: [...courses, ...gone], stale };
 }
 
 /**
@@ -162,7 +170,7 @@ export function mergeMarks(fresh, saved) {
  * is returned unchanged. `preload` is that student's row already on its way:
  * a promise of { subject, ok, row }, used only if it is the signed-in student's.
  */
-export async function withSavedMarks(response, env, ctx, preload = null) {
+export async function withSavedMarks(response, env, ctx, preload = null, quick = false) {
   try {
     if (!storeConfigured(env) || !response.ok) return response;
     const token = response.headers.get('X-TeachAssist-Session');
@@ -174,7 +182,7 @@ export async function withSavedMarks(response, env, ctx, preload = null) {
     const { ok, row } = early?.subject === session.subject ? early : await readRow(env, session.subject);
     const { courses, stale } = mergeMarks(fresh, row?.marks);
     // A quick sign-in has no assignments yet: never a copy worth saving.
-    const partial = fresh.some((c) => c?.evaluationsPending);
+    const partial = quick || fresh.some((c) => c?.evaluationsPending);
     // Couldn't read the saved marks: saving now could wipe marks TeachAssist no
     // longer shows. The next sign-in that can read them saves instead.
     if (ok && !partial && fresh.some(hasData) && JSON.stringify(courses).length <= MAX_MARKS_JSON) {
@@ -217,35 +225,14 @@ export function cleanGoals(list) {
   })).filter((g) => g.title);
 }
 
-/** Parse a JSON body, stopping as soon as it passes MAX_BODY bytes. */
-export async function readJson(request, limit = MAX_BODY) {
-  const tooLarge = () => Object.assign(new Error('too large'), { status: 413 });
-  if (Number(request.headers.get('content-length')) > limit) throw tooLarge();
-  const reader = request.body?.getReader();
-  if (!reader) throw new Error('empty');
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) { await reader.cancel(); throw tooLarge(); }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
-
 /**
  * GET /api/store → saved dreams + goals. PUT /api/store → save them.
  * DELETE /api/store → delete the signed-in student's whole backup.
  */
 export async function handleStore(request, env) {
   if (!storeConfigured(env)) return json({ error: 'Cloud saving is not set up on this site yet.', configured: false }, 503);
-  const token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
-  const session = await readSessionWith(token, sessionKeys(env));
+  const session = await studentSession(request, env);
+  if (session?.unavailable) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
   if (!session?.subject) return json({ error: 'Your session expired. Refresh your courses, then retry.' }, 401);
 
   if (request.method === 'GET') {
@@ -262,7 +249,7 @@ export async function handleStore(request, env) {
   if (request.method !== 'PUT') return json({ error: 'Use GET, PUT or DELETE.' }, 405);
 
   let body;
-  try { body = await readJson(request); }
+  try { body = await readJson(request, MAX_BODY); }
   catch (err) { return json({ error: err.status === 413 ? 'That is too much data.' : 'Invalid data.' }, err.status || 400); }
   const columns = {};
   if ('dreams' in body) { const d = cleanDreams(body.dreams); if (!d) return json({ error: 'Invalid dreams.' }, 400); columns.dreams = d; }

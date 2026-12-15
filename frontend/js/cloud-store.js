@@ -8,36 +8,58 @@
 // Demo mode and servers without cloud saving stay device-only, silently.
 // ============================================================================
 
-import { isDemo, sessionToken, getCourses, workerUrl, studentNumber } from "./ta-client.js";
+import { requestSignal } from "./request-signal.js";
+import { sessionToken, deletionToken, getCourses, workerUrl, loginScope } from "./ta-client.js";
 import { preferences, savePreferences } from "./personalization.js";
 
 const emit = (state) => typeof window !== "undefined" && window.dispatchEvent(new CustomEvent("ta:cloud", { detail: { state } }));
 
-/** A signed request to this site's backend (`/api/store` unless told otherwise). */
-export async function request(method, body, path = "/api/store") {
-  if (isDemo()) return null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+// Keep the initiating login across refresh, response parsing and retries.
+let deleting = "";
+let writes = Promise.resolve();
+const current = (account) => !!account && account !== "demo" && account === loginScope();
+export function canSync(account) {
+  return current(account) && deleting !== account;
+}
+
+async function send(method, body, path, account) {
+  const active = () => method === "DELETE" ? current(account) : canSync(account);
+  for (let attempt = 0; attempt < 2 && active(); attempt++) {
     let token = sessionToken();
     if (!token || attempt) {
-      // Tokens last an hour; signing in again for fresh marks issues a new one.
-      await getCourses({ refresh: true }).catch(() => {});
-      token = sessionToken();
+      if (method === "DELETE") {
+        token = await deletionToken().catch(() => "");
+      } else {
+        await getCourses({ refresh: true }).catch(() => {});
+        token = sessionToken();
+      }
+      if (!active()) return null;
     }
     if (!token) return null;
-    let res;
     try {
-      res = await fetch(`${workerUrl()}${path}`, {
+      const res = await fetch(`${workerUrl()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(15000),
+        signal: requestSignal(15000),
       });
+      if (!active()) return null;
+      if (res.status === 401 && attempt === 0) continue;
+      if (!res.ok) return null;
+      const result = await res.json();
+      return active() ? result : null;
     } catch { return null; }
-    if (res.status === 401 && attempt === 0) continue;
-    if (!res.ok) return null;
-    return res.json().catch(() => null);
   }
   return null;
+}
+
+/** Serialize writes so a slower, older save cannot arrive after a new one. */
+export function request(method, body, path = "/api/store", account = loginScope()) {
+  if (!canSync(account)) return Promise.resolve(null);
+  if (method !== "PUT") return send(method, body, path, account);
+  const task = writes.then(() => send(method, body, path, account));
+  writes = task.catch(() => null);
+  return writes;
 }
 
 /** The dreams object sent to the cloud (and read back from it). */
@@ -49,38 +71,60 @@ export function dreamsPayload(p = preferences()) {
   };
 }
 
-let pending = {};
+let pending = null;
 let timer = null;
+let saving = false;
 async function flush() {
-  const body = pending;
-  pending = {};
-  if (!Object.keys(body).length) return;
-  const result = await request("PUT", body);
-  if (result?.saved) emit("saved");
-  else { pending = { ...body, ...pending }; emit("offline"); }
-}
-/**
- * Delete the signed-in student's whole cloud backup (Settings → Delete my
- * data). Unsent saves are dropped first so they can't recreate it. True once
- * the server confirms.
- */
-export async function deleteCloudData() {
-  if (isDemo()) return false;
-  clearTimeout(timer);
-  pending = {};
-  const result = await request("DELETE");
-  return result?.deleted === true;
+  if (saving || !pending) return;
+  const { account, body } = pending;
+  pending = null;
+  if (!canSync(account)) return;
+  saving = true;
+  const result = await request("PUT", body, "/api/store", account);
+  saving = false;
+  if (canSync(account)) {
+    if (!result?.saved) {
+      pending = { account, body: { ...body, ...pending?.body } };
+      emit("offline");
+      clearTimeout(timer);
+      timer = setTimeout(flush, 30000);
+      return;
+    }
+    if (!pending) emit("saved");
+  }
+  if (pending) void flush();
 }
 
-/** Queue a save; rapid edits (typing a target) are sent together. */
+/** Stop queued saves and drain any write already in flight before deleting. */
+export async function deleteCloudData() {
+  const account = loginScope();
+  if (!current(account)) return false;
+  deleting = account;
+  clearTimeout(timer);
+  const unsent = pending;
+  pending = null;
+  await writes;
+  const result = await send("DELETE", null, "/api/store", account);
+  if (result?.deleted === true) return true;
+  if (deleting === account) deleting = "";
+  if (canSync(account) && unsent?.account === account) cloudSave(unsent.body);
+  return false;
+}
+
+/** Queue a save for the current login only. */
 export function cloudSave(patch) {
-  if (isDemo()) return;
-  Object.assign(pending, patch);
+  const account = loginScope();
+  if (!canSync(account)) return;
+  if (pending?.account !== account) pending = { account, body: {} };
+  Object.assign(pending.body, patch);
   emit("saving");
   clearTimeout(timer);
   timer = setTimeout(flush, 700);
 }
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => { if (Object.keys(pending).length) flush(); });
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flush);
+  window.addEventListener("online", flush);
+}
 
 /** Save dreams fields (device + cloud). */
 export function saveDreams(patch) {
@@ -102,30 +146,50 @@ let synced = { account: "", promise: null };
  * Resolves true when the on-screen data changed.
  */
 export function syncFromCloud() {
-  const account = isDemo() ? "demo" : studentNumber();
+  const account = loginScope();
+  if (!canSync(account)) return Promise.resolve(false);
   if (synced.account === account && synced.promise) return synced.promise;
   const promise = (async () => {
-    if (isDemo()) return false;
-    const remote = await request("GET");
-    if (!remote) return false;
+    const remote = await request("GET", null, "/api/store", account);
+    if (!remote || !canSync(account)) {
+      if (synced.promise === promise) synced.promise = null;
+      return false;
+    }
     const p = preferences();
     const rd = remote.dreams;
-    let changed = false;
-    if (rd && (rd.updatedAt || 0) > (p.updatedAt || 0)) {
-      const patch = {
+    const patch = {};
+    const newerDream = (rd?.updatedAt || 0) > (p.updatedAt || 0);
+    if (newerDream) {
+      Object.assign(patch, {
         career: rd.career || "", school: rd.school || "", motivation: rd.motivation || "",
         target: Number.isFinite(rd.target) ? rd.target : p.target, goals: rd.goals || {},
         dreamDone: !!rd.dreamDone, gradesDone: !!rd.gradesDone, updatedAt: rd.updatedAt,
-      };
+      });
       if (rd.name && !p.name) patch.name = rd.name;
-      if (Array.isArray(remote.goals) && (rd.goalsAt || 0) > (p.goalsAt || 0)) { patch.goalsList = remote.goals; patch.goalsAt = rd.goalsAt; }
-      savePreferences(patch);
-      changed = true;
-    } else if (p.updatedAt && (!rd || (rd.updatedAt || 0) < p.updatedAt)) {
-      cloudSave({ dreams: dreamsPayload(p), goals: p.goalsList || [] });
     }
+    // The list may have been edited independently of the course targets.
+    if (Array.isArray(remote.goals) && (rd?.goalsAt || 0) > (p.goalsAt || 0)) {
+      patch.goalsList = remote.goals;
+      patch.goalsAt = rd.goalsAt;
+    }
+    const changed = Object.keys(patch).length > 0;
+    const merged = changed ? savePreferences(patch) : p;
+    if (changed && pending?.account === account) {
+      pending.body.dreams = dreamsPayload(merged);
+      if (patch.goalsList) delete pending.body.goals;
+    }
+    const uploadGoals = (p.goalsAt || 0) > (rd?.goalsAt || 0);
+    if (uploadGoals || (p.updatedAt || 0) > (rd?.updatedAt || 0)) {
+      cloudSave({ dreams: dreamsPayload(merged), ...(uploadGoals ? { goals: merged.goalsList } : {}) });
+    }
+    // Callers redraw after a merge. A redraw must not replay the change and
+    // recursively render the Dreams screen forever.
+    if (synced.promise === promise) synced.promise = Promise.resolve(false);
     return changed;
-  })();
+  })().catch(() => {
+    if (synced.promise === promise) synced.promise = null;
+    return false;
+  });
   synced = { account, promise };
   return promise;
 }

@@ -40,3 +40,10 @@ test("the about text stays on the page for search engines", () => {
   assert.match(html, /What is TeachAssist Dashboard\?/);
   assert.match(html, /not affiliated with YRDSB/);
 });
+
+test("native form submission does not expose sign-in fields in browser history", () => {
+  assert.match(html, /<form id="auth-form"[^>]*method="post"/);
+  assert.match(html, /id="auth-submit" disabled/);
+  assert.doesNotMatch(html, /name="(?:student|password)"/);
+  assert.ok(js.lastIndexOf("submit.disabled = false") > js.indexOf('form.addEventListener("submit"'));
+});

@@ -26,9 +26,11 @@ export const GPA_SCALE = [
   [0, "F", 0.0],
 ];
 
+const validMark = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
+
 /** One mark (%) → { letter, points }, or null when there is no mark. */
 export function gpaFor(percent) {
-  if (typeof percent !== "number" || !Number.isFinite(percent)) return null;
+  if (!validMark(percent)) return null;
   const whole = Math.round(percent);
   const [, letter, points] = GPA_SCALE.find(([min]) => whole >= min);
   return { letter, points };
@@ -39,7 +41,7 @@ export function gpaFor(percent) {
  * gpa is rounded to two decimals; average to one.
  */
 export function computeGpa(marks) {
-  const real = (marks || []).filter((m) => typeof m === "number" && Number.isFinite(m));
+  const real = Array.isArray(marks) ? marks.filter(validMark) : [];
   if (!real.length) return null;
   const points = real.reduce((a, m) => a + gpaFor(m).points, 0) / real.length;
   const average = real.reduce((a, m) => a + m, 0) / real.length;

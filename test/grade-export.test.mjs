@@ -28,12 +28,12 @@ const courses = [
 
 test('simple export: one row per course with the shown mark', () => {
   const lines = gradesCsv(courses, 'simple').trim().split('\r\n');
-  assert.equal(lines[0], 'Course code,Course,Teacher,Current mark (%),Midterm (%)');
+  assert.equal(lines[0], 'Course code,Course,Teacher,Displayed mark (%),Midterm (%),Mark source');
   assert.equal(lines.length, 3);
   assert.match(lines[1], /^MTH1W1,/);
-  assert.match(lines[1], /,Ms\. Patel,92\.5,88$/);
+  assert.match(lines[1], /,Ms\. Patel,92\.5,88,Current mark$/);
   // A 0% is a placeholder, so the midterm is shown instead.
-  assert.match(lines[2], /,74,74$/);
+  assert.match(lines[2], /,74,74,Midterm mark$/);
 });
 
 test('detailed export: one row per strand, with score and weight', () => {
@@ -47,6 +47,9 @@ test('detailed export: one row per strand, with score and weight', () => {
 test('spreadsheet formulas in text are defused', () => {
   assert.equal(csvCell('=SUM(A1)'), "'=SUM(A1)");
   assert.equal(csvCell('@cmd'), "'@cmd");
+  assert.equal(csvCell('  =SUM(A1)'), "'  =SUM(A1)");
+  assert.equal(csvCell('\n+1'), "\"'\n+1\"");
+  assert.equal(csvCell('  A-'), '  A-');
   assert.equal(csvCell(-5), '-5', 'real numbers are left alone');
   assert.match(gradesCsv(courses, 'simple'), /"'=HYPERLINK\(""x""\)"/);
 });
@@ -55,4 +58,20 @@ test('file names say which export and when', () => {
   const day = new Date(2026, 11, 3);
   assert.equal(exportFileName('simple', day), 'teachassist-grades-simple-2026-12-03.csv');
   assert.equal(exportFileName('detailed', day), 'teachassist-grades-detailed-2026-12-03.csv');
+});
+
+test('the spreadsheet identifies saved and estimated marks', () => {
+  const lines = gradesCsv([{ ...courses[0], saved: true }, { ...courses[0], currentMark: null }]).trim().split('\r\n');
+  assert.match(lines[1], /,Last saved mark$/);
+  assert.match(lines[2], /,Estimated mark$/);
+});
+
+test('a summary CSV uses course weight and leaves unposted category marks blank', () => {
+  const evaluations = [
+    { name: "Knowledge", category: "Knowledge", summary: true, weight: 100, courseWeight: 70, percent: 90 },
+    { name: "Final/Culminating", category: "Final", summary: true, percent: 0, weight: 30 },
+  ];
+  const csv = gradesCsv([{ ...courses[0], evaluations }], "detailed");
+  assert.match(csv, /,Category summary,Knowledge,90,,,70,,/);
+  assert.match(csv, /,Category summary,Final\/Culminating,,,,30,,/);
 });

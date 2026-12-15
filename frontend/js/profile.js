@@ -1,7 +1,7 @@
 import { el, escapeHtml as esc, openSheet, closeSheet } from './courses.js';
 import { preferences, savePreferences } from './personalization.js';
 import { readStudentData, writeStudentData } from './student-store.js';
-import { studentNumber, isDemo } from './ta-client.js';
+import { studentNumber, isDemo, loginScope } from './ta-client.js';
 import { requiredGrade, projectedGrade } from './grade-math.js';
 
 const icon = paths => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
@@ -16,7 +16,7 @@ const ACTIONS = [
 function profile() { return readStudentData('profile', { school: '', photo: '', background: '' }); }
 function photoElement(src) {
   // Only small, locally uploaded raster images can be used as profile media.
-  return typeof src === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(src) && src.length < 1100000 ? src : '';
+  return typeof src === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(src) && src.length < 1100000 ? src : '';
 }
 /** Decode any photo the browser can read (a full-size phone photo is fine). */
 function decodeImage(file) {
@@ -57,13 +57,14 @@ export const profileSchool = () => profile().school || "";
 export async function renderProfile(container) {
   const p = profile(), name = preferences().name;
   container.innerHTML = '<div class="screen-header"><h1>My profile</h1><button class="btn ghost" data-back>Back</button></div>';
-  container.querySelector('[data-back]').onclick = () => window.AppNav.toCourses();
-  const hero = el(`<section class="card profile-hero"><div class="profile-details"><div class="profile-avatar">${photoElement(p.photo) ? `<img src="${photoElement(p.photo)}" alt="Your profile photo">` : personIcon}</div><h2>${esc(name || (isDemo() ? 'Demo student' : studentNumber()))}</h2><p>${esc(p.school || 'Add your school')}</p><button class="btn secondary" data-edit>Edit profile</button></div></section>`);
+  container.querySelector('[data-back]').onclick = () => window.AppNav.toGuidance();
+  const hero = el(`<section class="card profile-hero"><div class="profile-details"><div class="profile-avatar">${photoElement(p.photo) ? `<img src="${photoElement(p.photo)}" alt="Your profile photo">` : personIcon}</div><h2>${esc(name || (isDemo() ? 'Demo student' : 'Your profile'))}</h2><p>${esc(p.school || 'Add your school')}</p><button class="btn secondary" data-edit>Edit profile</button></div></section>`);
   if (photoElement(p.background)) hero.style.backgroundImage = `linear-gradient(var(--card), transparent), url("${photoElement(p.background)}")`;
   hero.querySelector('[data-edit]').onclick = () => editProfile(() => renderProfile(container));
   container.append(hero);
   const section = el('<section class="card"><div class="tool-heading"><h2>Quick actions</h2><button class="btn ghost" data-edit-actions>Edit</button></div><div class="quick-actions"></div></section>');
-  const hidden = readStudentData('hidden-actions', []);
+  const stored = readStudentData('hidden-actions', []);
+  const hidden = Array.isArray(stored) ? stored : [];
   for (const [id, label, icon] of ACTIONS) {
     if (hidden.includes(id)) continue;
     const button = el(`<button class="quick-action"><span aria-hidden="true">${icon}</span>${label}</button>`);
@@ -73,7 +74,19 @@ export async function renderProfile(container) {
   if (hidden.length === ACTIONS.length) section.querySelector('.quick-actions').append(el('<p class="muted">Choose Edit to show your quick actions.</p>'));
   section.querySelector('[data-edit-actions]').onclick = () => {
     const form = el(`<form>${ACTIONS.map(([id, label]) => `<label class="preference-row"><span>${label}</span><input type="checkbox" role="switch" value="${id}" ${hidden.includes(id) ? '' : 'checked'}></label>`).join('')}<button class="btn">Save quick actions</button></form>`);
-    form.onsubmit = e => { e.preventDefault(); writeStudentData('hidden-actions', [...form.querySelectorAll('input:not(:checked)')].map(n => n.value)); closeSheet(); renderProfile(container); };
+    const status = el('<p role="alert"></p>');
+    form.append(status);
+    form.onsubmit = e => {
+      e.preventDefault();
+      try {
+        writeStudentData('hidden-actions', [...form.querySelectorAll('input:not(:checked)')].map(n => n.value));
+      } catch {
+        status.textContent = 'Couldn’t save quick actions. Check available browser storage.';
+        return;
+      }
+      closeSheet();
+      renderProfile(container);
+    };
     openSheet('Edit quick actions', form);
   };
   container.append(section);
@@ -82,8 +95,8 @@ export async function renderProfile(container) {
   container.append(settings);
 }
 function editProfile(done) {
-  const p = profile();
-  const form = el(`<form><div class="field"><label for="student-name">Name</label><input id="student-name" maxlength="50" value="${esc(preferences().name)}"></div><div class="field"><label for="student-school">School</label><input id="student-school" maxlength="120" value="${esc(p.school)}"></div><div class="field"><label for="student-photo">Profile photo</label><input id="student-photo" type="file" accept="image/*"></div><div class="field"><label for="student-background">Cover photo</label><input id="student-background" type="file" accept="image/*"></div><p class="small muted">Any size photo works — it\u2019s shrunk on your phone before saving. Profile information stays on this device.</p><label><input type="checkbox" name="remove"> Remove saved photos</label><p role="status"></p><button class="btn">Save profile</button></form>`);
+  const p = profile(), account = loginScope();
+  const form = el(`<form><div class="field"><label for="student-name">Name</label><input id="student-name" maxlength="50" value="${esc(preferences().name)}"></div><div class="field"><label for="student-school">School</label><input id="student-school" maxlength="120" value="${esc(p.school)}"></div><div class="field"><label for="student-photo">Profile photo</label><input id="student-photo" type="file" accept="image/*"></div><div class="field"><label for="student-background">Cover photo</label><input id="student-background" type="file" accept="image/*"></div><p class="small muted">Photos are resized and stored in this browser. Your name may also be backed up with Dreams.</p><label><input type="checkbox" name="remove"> Remove saved photos</label><p role="status"></p><button class="btn">Save profile</button></form>`);
   form.onsubmit = async e => {
     e.preventDefault();
     const button = form.querySelector('button'); button.disabled = true;
@@ -91,9 +104,16 @@ function editProfile(done) {
     try {
       const photo = await mediaFile(form.querySelector('#student-photo').files[0], 512);
       const background = await mediaFile(form.querySelector('#student-background').files[0], 1280);
-      const remove = form.elements.remove.checked;
+      // Photo decoding can outlive a closed sheet or a change of account.
+      if (!form.isConnected || form.closest('[inert]') || loginScope() !== account) return;
+      const remove = form.elements.namedItem('remove').checked;
       writeStudentData('profile', { school: form.querySelector('#student-school').value.trim(), photo: remove ? '' : photo ?? p.photo, background: remove ? '' : background ?? p.background });
-      savePreferences({ name: form.querySelector('#student-name').value.trim() });
+      try {
+        savePreferences({ name: form.querySelector('#student-name').value.trim() });
+      } catch (err) {
+        writeStudentData('profile', p);
+        throw err;
+      }
       closeSheet(); done();
     } catch (err) { form.querySelector('[role=status]').textContent = err?.name === 'QuotaExceededError' ? 'Your device storage is full. Remove saved photos, then try again.' : err.message; }
     finally { button.disabled = false; }
@@ -131,7 +151,11 @@ export function examCalculator() {
     try {
       const required = form.elements.mode.value === 'required';
       const value = (required ? requiredGrade : projectedGrade)(+form.elements.current.value, +form.elements.score.value, +form.elements.weight.value);
-      form.querySelector('[role=status]').textContent = required ? `You need ${value.toFixed(2)}% on the exam. ${value > 100 ? 'This target would require more than 100%.' : value < 0 ? 'Your target is already secured, even with 0% on the exam.' : ''}` : `Your projected final grade is ${value.toFixed(2)}%.`;
+      form.querySelector('[role=status]').textContent = !required
+        ? `Your projected final grade is ${value.toFixed(2)}%.`
+        : value <= 0
+          ? 'Your target is already secured, even with 0% on the exam.'
+          : `You need ${value.toFixed(2)}% on the exam.${value > 100 ? ' This target would require more than 100%.' : ''}`;
     } catch (err) { form.querySelector('[role=status]').textContent = err.message; }
   };
   openSheet('Exam calculator', form);

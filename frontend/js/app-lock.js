@@ -128,6 +128,7 @@ export async function unlockApp() {
 
 /** After a password sign-in, the student has proved who they are. */
 export function markAppUnlocked() {
+  if (isSharedDevice() || isDemo()) return;
   const raw = localStorage.getItem(CHECK);
   const record = checkRecord();
   if (record) sessionStorage.setItem(CHECK_UNLOCKED, checkKey(record));
@@ -175,8 +176,10 @@ function showLockScreen() {
     const button = screen.querySelector("[data-unlock]");
     const label = screen.querySelector("[data-unlock-label]");
     const status = screen.querySelector("[data-status]");
+    window.dispatchEvent(new Event("ta:lock"));
     html.classList.add("is-app-locked");
-    if (shell) shell.inert = true;
+    const background = [shell, document.getElementById("modal-root"), document.getElementById("notice")].filter(Boolean);
+    for (const node of background) node.inert = true;
     document.body.append(screen);
     requestAnimationFrame(() => screen.classList.add("is-in"));
     // Focus the dialog itself: screen readers start at the title, and no focus
@@ -192,7 +195,7 @@ function showLockScreen() {
         label.textContent = "Unlocked";
         screen.classList.add("is-unlocked");
         html.classList.remove("is-app-locked");
-        if (shell) shell.inert = false;
+        for (const node of background) node.inert = false;
         const done = () => { screen.remove(); resolve(); };
         if (matchMedia("(prefers-reduced-motion: reduce)").matches || !html.classList.contains("m-on")) done();
         else setTimeout(done, 420);

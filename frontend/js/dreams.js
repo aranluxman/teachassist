@@ -56,7 +56,7 @@ export async function renderDreams(container) {
   );
   const status = el(`<p class="cloud-status small muted" role="status" aria-live="polite"></p>`);
   const onCloud = (e) => {
-    if (!container.isConnected) return window.removeEventListener("ta:cloud", onCloud);
+    if (!status.isConnected) return window.removeEventListener("ta:cloud", onCloud);
     status.textContent = CLOUD_TEXT[e.detail.state] || "";
   };
   window.addEventListener("ta:cloud", onCloud);
@@ -73,7 +73,7 @@ export async function renderDreams(container) {
 
   // Pull the account copy once: a new phone or cleared browser gets its dreams back.
   syncFromCloud().then((changed) => {
-    if (changed && container.isConnected && !container.classList.contains("hidden")) renderDreams(container);
+    if (changed && status.isConnected && !container.classList.contains("hidden")) renderDreams(container);
   });
 
   if (p.dreamDone) await gradesBlock(p, gradesHost, container);

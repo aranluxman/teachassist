@@ -36,7 +36,7 @@ test('old API-key gate, invalid passwords, and missing Pages backend have distin
     }
   } finally { globalThis.fetch = originalFetch; }
 });
-test('the phone keeps a sealed credential, never the password, and old phones migrate', async () => {
+test('the phone keeps only a sealed credential and never silently reuses an old password', async () => {
   const { getCourses } = await import('../frontend/js/ta-client.js');
   const originalFetch = globalThis.fetch;
   const sent = [];
@@ -55,24 +55,26 @@ test('the phone keeps a sealed credential, never the password, and old phones mi
     assert.deepEqual(sent.at(-1), { username: '111', cred: 'v1.box.one' }, 'refresh sends the box, not a password');
     assert.equal(localStorage.getItem('ta_cred'), 'v1.box.two', 'the fresh box replaces the old one');
 
-    // A phone from before sealing: password in storage, no box yet.
+    // The dashboard discards legacy plaintext passwords without sending them.
+    const { clearLegacyPasswords, isLoggedIn } = await import('../frontend/js/ta-client.js');
     localStorage.removeItem('ta_cred');
     localStorage.setItem('ta_password', 'old-pw');
-    globalThis.fetch = reply('v1.box.three');
-    await getCourses({ refresh: true });
-    assert.deepEqual(sent.at(-1), { username: '111', password: 'old-pw' }, 'the old password is sent once');
-    assert.equal(localStorage.getItem('ta_password'), null, 'and then deleted');
-    assert.equal(localStorage.getItem('ta_cred'), 'v1.box.three');
+    sessionStorage.setItem('ta_password', 'old-tab-pw');
+    assert.equal(isLoggedIn(), false);
+    await assert.rejects(() => getCourses({ refresh: true }), /Not signed in/);
+    clearLegacyPasswords();
+    assert.equal(localStorage.getItem('ta_password'), null);
+    assert.equal(sessionStorage.getItem('ta_password'), null);
+    assert.equal(sent.length, 2);
 
-    // A backend that can't seal keeps the password for this tab only.
-    localStorage.removeItem('ta_cred');
+    // A missing server secret must not turn a school password into browser storage.
     globalThis.fetch = reply('');
-    await login('111', 'tab-pw');
-    assert.equal(localStorage.getItem('ta_password'), null, 'never written to localStorage');
-    assert.equal(sessionStorage.getItem('ta_password'), 'tab-pw', 'kept for this tab only');
+    await assert.rejects(() => login('111', 'tab-pw'), /saved securely/);
+    assert.equal(localStorage.getItem('ta_password'), null);
+    assert.equal(sessionStorage.getItem('ta_password'), null);
+    assert.equal(isLoggedIn(), false);
     globalThis.fetch = reply('v1.box.four');
-    await getCourses({ refresh: true });
-    assert.equal(sessionStorage.getItem('ta_password'), null, 'dropped once a box is issued');
+    await login('111', 'tab-pw');
     assert.equal(localStorage.getItem('ta_cred'), 'v1.box.four');
 
     // Sign Out asks the server to cancel the saved login, then clears the device.
@@ -143,6 +145,49 @@ test('a quick sign-in is a starting picture: shown at once, never live marks or 
     assert.equal(sent[1].quick, undefined, 'the app then loads everything');
     assert.equal(full.evaluations[0].name, 'Essay');
     assert.equal(hasLiveCourses(), true);
-    assert.equal((await getSavedCourses()).courses[0].evaluationsPending, undefined);
+    const [backup] = (await getSavedCourses()).courses;
+    assert.equal(backup.evaluationsPending, undefined);
+    assert.equal(backup.saved, true);
+    assert.equal(backup.evaluationsSaved, true);
+    assert.equal(full.saved, undefined, 'viewing a backup does not relabel the live object');
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test('a failed storage write cannot pair a new login with the previous student', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { isLoggedIn, sessionToken } = await import('../frontend/js/ta-client.js');
+  globalThis.fetch = async () => Response.json([], { headers: {
+    'X-TeachAssist-Cred': 'test-box', 'X-TeachAssist-Session': 'test-session',
+  } });
+  for (const field of ['ta_cred', 'ta_login_generation', 'ta_student_number', 'session']) {
+    globalThis.sessionStorage = memoryStorage();
+    globalThis.localStorage = memoryStorage();
+    await login('111', 'fixture');
+    const storage = field === 'session' ? sessionStorage : localStorage;
+    const set = storage.setItem;
+    storage.setItem = (k, v) => {
+      if (k === field || (field === 'session' && k.endsWith(':222'))) throw new Error('quota exceeded');
+      set(k, v);
+    };
+    await assert.rejects(() => login('222', 'fixture'), /browser storage/);
+    assert.equal(isLoggedIn(), false);
+    assert.equal(sessionToken(), '');
+    for (const name of ['ta_student_number', 'ta_cred', 'ta_login_generation']) assert.equal(localStorage.getItem(name), null);
+    for (const id of ['111', '222']) assert.equal(sessionStorage.getItem('ta-session:' + WORKER_URL + ':' + id), null);
+  }
+});
+
+test('a malformed success response leaves readable marks and login intact', async t => {
+  const { getCourses } = await import('../frontend/js/ta-client.js');
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => Response.json([{ code: 'ENG', currentMark: 86 }], { headers: { 'X-TeachAssist-Cred': 'fixture' } });
+  await login('123', 'fixture');
+  for (const body of [[null], [{}], [{ code: 'ENG', evaluations: [null] }]]) {
+    globalThis.fetch = async () => Response.json(body);
+    await assert.rejects(() => getCourses({ refresh: true }), /incomplete course data/);
+    assert.equal((await getCourses())[0].currentMark, 86);
+    assert.equal(localStorage.getItem('ta_cred'), 'fixture');
+  }
 });

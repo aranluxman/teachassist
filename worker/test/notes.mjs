@@ -16,8 +16,10 @@ assert.strictEqual(cleanNote({ ...base, updatedAt: "not a date" }), null);
 assert.strictEqual(cleanNote({ ...base, updatedAt: new Date(Date.now() + 3 * 86400000).toISOString() }), null);
 assert.strictEqual(cleanNote({ ...base, body: "x".repeat(200001) }), null);
 
-// A deleted note keeps no body.
-assert.strictEqual(cleanNote({ ...base, deleted: true }).body, "");
+// A deletion marker must not keep any student-entered content.
+const deleted = cleanNote({ ...base, course: "Math", tags: ["unit"], notebook: "algebra", favorite: true, deleted: true });
+assert.deepEqual([deleted.title, deleted.body, deleted.course, deleted.tags, deleted.notebook, deleted.favorite], ["", "", "", [], "general", false]);
+assert.equal(cleanNote({ ...base, id: "cal-1234abcd", notebook: "ta-calendar", deleted: true }).notebook, "ta-calendar");
 
 // Notebooks: a short list of id + name.
 assert.deepStrictEqual(cleanNotebooks([{ id: "general", name: "General" }]), [{ id: "general", name: "General", color: "", course: "" }]);

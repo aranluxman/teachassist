@@ -74,3 +74,21 @@ test('old 0% snapshots are cleaned out of the chart and the inbox', () => {
   recordSnapshot('srv', { date: '2026-10-22T09:00:00Z', marks: { SNC2D1: 95, CHC2DF: 86 }, overall: 90.5 });
   assert.ok(readHistory('srv').every((s) => !Object.values(s.marks).includes(0)));
 });
+
+test('a posted 0 out of 10 remains a zero estimate without turning course placeholders into grades', () => {
+  const course = { code: 'MAT', currentMark: 0, evaluations: [{
+    name: 'Quiz', percent: 0, weight: 1, strands: [{ mark: 0, outOf: 10, percent: 0, weight: 1 }],
+  }] };
+  assert.equal(displayMark(course), 0);
+  assert.equal(markKind(course), 'estimate');
+  assert.equal(overallAverage([course, { currentMark: 90 }, { currentMark: 0 }]), 45);
+  assert.equal(displayMark({ ...course, currentMark: 85 }), 85);
+  assert.equal(displayMark({ evaluations: [{ percent: 0, strands: [{ percent: 0 }] }] }), null);
+  recordSnapshot('srv', {
+    date: '2026-11-02T09:00:00Z', marks: { MAT: 0, ENG: 0, ART: 90 },
+    kinds: { MAT: 'estimate', ENG: '', ART: 'current' }, overall: 45,
+  });
+  const [saved] = readHistory('srv');
+  assert.deepEqual(saved.marks, { MAT: 0, ENG: null, ART: 90 });
+  assert.equal(saved.overall, 45);
+});

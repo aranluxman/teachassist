@@ -53,3 +53,32 @@ test("courses come before the dream card; the header has Hide grades and a statu
   assert.match(courses, /"Demo data"/);
   assert.match(read("frontend/css/custom.css"), /"status status status"/);
 });
+
+test("a blocked storage write stops a shared login instead of silently persisting it", async () => {
+  const { setSharedDevice } = await import("../frontend/js/device-store.js");
+  sessionStorage.setItem = () => { throw new Error("blocked"); };
+  assert.throws(() => setSharedDevice(true), /storage is blocked/);
+  assert.equal(localStorage.length, 0);
+});
+
+test("signing out on a shared computer preserves another tab's personal login and lock", async (t) => {
+  const { setSharedDevice } = await import("../frontend/js/device-store.js");
+  const { signOut } = await import("../frontend/js/ta-client.js");
+  const { markAppUnlocked } = await import("../frontend/js/app-lock.js");
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; delete globalThis.window; });
+  globalThis.window = { location: { replace() {} } };
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  localStorage.setItem("ta_student_number", "111");
+  localStorage.setItem("ta_cred", "first");
+  localStorage.setItem("ta_app_lock", "personal-lock");
+  setSharedDevice(true);
+  sessionStorage.setItem("ta_student_number", "222");
+  sessionStorage.setItem("ta_cred", "second");
+  markAppUnlocked();
+  signOut();
+  assert.equal(sessionStorage.length, 0);
+  assert.equal(localStorage.getItem("ta_student_number"), "111");
+  assert.equal(localStorage.getItem("ta_cred"), "first");
+  assert.equal(localStorage.getItem("ta_app_lock"), "personal-lock");
+});

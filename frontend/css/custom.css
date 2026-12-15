@@ -467,3 +467,23 @@ html[data-mode] .field label .optional {
   color: var(--text-secondary);
   font-weight: 500;
 }
+
+/* Keep the status on its full-width row, also when the text is enlarged. */
+html[data-mode] .g-header.g-header-wide .g-status {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+@media (max-width: 400px) {
+  html[data-mode] .g-header.g-header-wide .g-header-title :is(h1, h2) {
+    font-size: calc(clamp(14px, 4.35vw, 17px) * var(--ts, 1));
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.2;
+  }
+  html[data-mode] .g-header.g-header-wide .g-status {
+    font-size: calc(14px * var(--ts, 1));
+    padding-inline: 6px;
+  }
+}

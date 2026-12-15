@@ -33,8 +33,12 @@ import {
   overallAverage,
   displayMark,
   markKind,
+  markSource,
+  savedMark,
   getUpdates,
   getSnapshots,
+  snapshotAverage,
+  snapshotTerms,
   lastSyncedAt,
   showingSavedCopy,
   isDemo,
@@ -54,6 +58,15 @@ function relativeUpdated(iso) {
   if (hr < 24) return `Updated ${hr}h ago`;
   const d = Math.floor(hr / 24);
   return d === 1 ? "Updated yesterday" : `Updated ${d} days ago`;
+}
+
+/** A successful check can still leave some older marks in the average. */
+export function dashboardStatus(courses, at, savedCopy = false) {
+  const updated = relativeUpdated(at);
+  if (savedCopy) return at ? updated.replace(/^Updated/, "Last saved") : "Last saved marks";
+  const count = courses.filter((c) => savedMark(c)).length;
+  if (!count) return updated;
+  return updated.replace(/^Updated/, "Checked") + ` · ${count} saved mark${count === 1 ? "" : "s"}`;
 }
 
 // ───────────────────────────── UI helpers ──────────────────────────────────
@@ -172,17 +185,29 @@ export function openSheet(title, bodyNode, options = {}) {
   const named = options.labelledBy && bodyNode.querySelector?.(`#${options.labelledBy}`);
   if (named) sheet.setAttribute("aria-labelledby", options.labelledBy);
   sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeSheet));
+  const background = [document.querySelector(".shell"), document.getElementById("notice")].filter(node => node && !node.inert);
+  for (const node of background) node.inert = true;
   root.appendChild(backdrop);
-  requestAnimationFrame(() => backdrop.classList.add("show"));
+  requestAnimationFrame(() => { if (activeSheet === backdrop) backdrop.classList.add("show"); });
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) closeSheet();
   });
   const onKeyDown = (e) => {
-    if (e.key === "Escape") closeSheet();
+    if (e.key === "Escape") { e.preventDefault(); closeSheet(); return; }
+    if (e.key !== "Tab" || activeSheet !== backdrop) return;
+    const focusable = [...sheet.querySelectorAll('button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]')]
+      .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length && !node.closest("[inert]"));
+    const first = focusable[0], last = focusable.at(-1);
+    const focused = document.activeElement;
+    if (!first || focused === sheet || !sheet.contains(focused) || focused === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first)?.focus();
+    }
   };
   document.addEventListener("keydown", onKeyDown);
   activeSheetCleanup = () => {
     document.removeEventListener("keydown", onKeyDown);
+    for (const node of background) node.inert = false;
     options.onClose?.();
     if (opener?.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
   };
@@ -190,7 +215,7 @@ export function openSheet(title, bodyNode, options = {}) {
   dragToDismiss(sheet);
   // Move focus into the dialog (not onto a button, which would draw a ring).
   sheet.tabIndex = -1;
-  requestAnimationFrame(() => sheet.focus({ preventScroll: true }));
+  requestAnimationFrame(() => { if (activeSheet === backdrop && !sheet.contains(document.activeElement)) sheet.focus({ preventScroll: true }); });
   return { close: closeSheet, sheet };
 }
 
@@ -246,8 +271,10 @@ export function closeSheet() {
   if (!activeSheet) return;
   const backdrop = activeSheet;
   activeSheet = null;
-  activeSheetCleanup?.();
+  const cleanup = activeSheetCleanup;
   activeSheetCleanup = null;
+  backdrop.inert = true;
+  cleanup?.();
   backdrop.classList.remove("show");
   setTimeout(() => backdrop.remove(), 260);
 }
@@ -283,12 +310,11 @@ let loads = 0;
 export async function renderCourses(container, { refresh = false, saved = null } = {}) {
   // Left: schedule + Hide grades. Right: refresh (Settings → Experience →
   // Refresh button) + inbox. The status line gets its own row underneath.
-  const header = (subtitle, dot = false) => {
+  const header = (dot = false) => {
     const withRefresh = preferences().refreshButton;
     const hidden = marksHidden();
     const html = pageHeader({
       title: "TA Dashboard",
-      subtitle,
       left: glassButton("schedule", "Class schedule", "data-schedule") +
         glassButton(hidden ? EYE_OFF : "eye", hidden ? "Show grades" : "Hide grades", `data-privacy aria-pressed="${hidden}"`),
       right: (withRefresh ? glassButton("refresh", "Refresh marks", "data-refresh") : "") +
@@ -296,40 +322,55 @@ export async function renderCourses(container, { refresh = false, saved = null }
     });
     return html.replace('class="g-header"', 'class="g-header g-header-wide"');
   };
-  if (!refresh || !container.querySelector(".g-header")) {
-    container.innerHTML = `${header("Loading your marks…")}<div class="g-list">${skeletonCards(5)}</div>`;
+  const statusEl = refresh && container.querySelector(".g-header-title .g-status");
+  if (statusEl) {
+    statusEl.textContent = "Refreshing…";
   } else {
-    container.querySelector(".g-header-title p").textContent = "Refreshing…";
+    const loading = pageHeader({ title: "TA Dashboard", subtitle: '<span role="status">Loading your marks…</span>' });
+    container.innerHTML = `${loading}<div class="g-list" aria-hidden="true">${skeletonCards(5)}</div>`;
   }
 
   let courses = saved?.courses;
+  const load = saved ? container.dataset.load : (container.dataset.load = String(++loads));
+  const current = () => container.isConnected && container.dataset.load === load;
   if (!saved) try {
-    const load = (container.dataset.load = String(++loads));
     const live = getCourses({ refresh });
     if (!refresh && !hasLiveCourses()) {
-      live.catch(() => {}); // a failure is handled once the saved copy is up
-      const copy = await getSavedCourses();
-      const current = () => container.isConnected && container.dataset.load === load;
-      if (copy && !hasLiveCourses() && current()) {
+      // A slow backup must never hold up a successful live refresh.
+      const backup = getSavedCourses();
+      const copy = await Promise.race([backup, live.then(() => null, () => backup)]);
+      if (!current()) return;
+      if (copy && !hasLiveCourses()) {
         const when = copy.savedAt ? relativeUpdated(copy.savedAt).replace(/^Updated\s*/i, "") : "";
         renderCourses(container, { saved: { courses: copy.courses, status: copy.courses.some((c) => c.evaluationsPending) ? "Loading assignments…" : `${when ? `Saved ${when}` : "Saved marks"}…` } });
         live.then(
           () => current() && renderCourses(container),
-          () => current() && renderCourses(container, { saved: { courses: copy.courses.map(withoutPending), status: "Saved · tap to retry" } }),
+          () => current() && renderCourses(container, { saved: { courses: copy.courses.map(withoutPending), status: "Saved · refresh failed" } }),
         );
         return;
       }
     }
     courses = await live;
+    if (!current()) return;
   } catch (err) {
-    container.innerHTML = header("Couldn't refresh");
+    if (!current()) return;
+    if (statusEl) {
+      // Keep the last readable cards and controls available after a failed refresh.
+      statusEl.textContent = "Refresh failed · showing saved marks";
+      if (statusEl.matches("button")) statusEl.setAttribute("aria-label", "Refresh failed. Retry loading marks");
+      const button = container.querySelector("[data-refresh]");
+      button?.classList.remove("is-spinning");
+      button?.removeAttribute("aria-busy");
+      return false;
+    }
+    container.innerHTML = pageHeader({ title: "TA Dashboard" });
     container.appendChild(
-      el(`<div class="empty centered"><div class="empty-title">Couldn't load your marks</div>${escapeHtml(err.message || "Please try again.")}</div>`),
+      el(`<div class="empty centered" role="alert"><div class="empty-title">Couldn't load your marks</div>${escapeHtml(err.message || "Please try again.")}</div>`),
     );
-    const retry = el(`<button class="btn" style="margin-top:8px">Try again</button>`);
+    const retry = el(`<button type="button" class="btn" style="margin-top:8px">Try again</button>`);
     retry.addEventListener("click", () => renderCourses(container, { refresh: true }));
     container.appendChild(retry);
-    return;
+    return false;
   }
 
   // TeachAssist lists the whole year; show only this semester's courses unless
@@ -339,14 +380,15 @@ export async function renderCourses(container, { refresh = false, saved = null }
   const shownCodes = new Set(courses.map((c) => c.code));
 
   const overall = overallAverage(courses);
-  const updates = getUpdates();
+  const terms = snapshotTerms(courses);
+  const updates = getUpdates(shownCodes, terms);
   const changes = updates.filter((u) => !u.overall && shownCodes.has(u.label));
 
   container.innerHTML = "";
 
   // ── Header: schedule · TeachAssist / Updated… (tap to refresh) · updates ──
-  const top = el(header("", changes.length > 0));
-  const status = saved ? saved.status : isDemo() ? "Demo data" : showingSavedCopy() ? `Last saved marks · ${relativeUpdated(lastSyncedAt()).replace(/^Updated\s*/i, "")}` : relativeUpdated(lastSyncedAt());
+  const top = el(header(changes.length > 0));
+  const status = saved ? saved.status : isDemo() ? "Demo data" : dashboardStatus(courses, lastSyncedAt(), showingSavedCopy());
   const sub = top.querySelector(".g-header-title");
   // One refresh control: with the ↻ button on, the status is just a label;
   // with it off, the status pill itself refreshes.
@@ -373,8 +415,8 @@ export async function renderCourses(container, { refresh = false, saved = null }
     if (btn.classList.contains("is-spinning")) return;
     btn.classList.add("is-spinning");
     btn.setAttribute("aria-busy", "true");
-    await renderCourses(container, { refresh: true });
-    haptic("success");
+    const updated = await renderCourses(container, { refresh: true });
+    haptic(updated === false ? "warning" : "success");
   });
   container.appendChild(top);
   const hello = greeting();
@@ -392,14 +434,14 @@ export async function renderCourses(container, { refresh = false, saved = null }
         ${arcGauge(overall, { id: "overall" })}
         <div class="g-gauge-center">
           <div class="g-hero-num private-mark">${pct(overall)}</div>
-          ${delta != null && Math.abs(delta) >= 0.05 ? `<div class="g-delta ${delta >= 0 ? "up" : "down"} delta-pill">${delta >= 0 ? "↑" : "↓"} ${pct(Math.abs(delta))}</div>` : ""}
+          ${!marksHidden() && delta != null && Math.abs(delta) >= 0.05 ? `<div class="g-delta ${delta >= 0 ? "up" : "down"} delta-pill">${delta >= 0 ? "↑" : "↓"} ${pct(Math.abs(delta))}</div>` : ""}
         </div>
       </div>
       <p class="g-caption">Overall Average</p>
       ${overall != null && !marksHidden() ? `<p class="g-level private-mark">${achievementLevel(overall)} · ${letterGrade(overall)}</p>` : ""}
     </section>`);
   track.appendChild(gaugePage);
-  track.appendChild(trendPage(courses.map((c) => c.code)));
+  track.appendChild(trendPage(shownCodes, terms));
   container.appendChild(track);
   container.appendChild(pager(track, ["Overall average", "Average over time"]));
   if (overall != null) {
@@ -418,7 +460,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
   // ── Course list ──
   if (!courses.length) {
     container.appendChild(
-      el(`<div class="empty centered"><div class="empty-title">No courses found</div>Your TeachAssist account has no courses listed.</div>`),
+      el(`<div class="empty centered"><div class="empty-title">No courses found</div>${allCourses.length ? 'No courses match the current term. You can show other terms in Settings.' : 'Your TeachAssist account has no courses listed.'}</div>`),
     );
     container.appendChild(footer);
     return;
@@ -431,12 +473,15 @@ export async function renderCourses(container, { refresh = false, saved = null }
     const label = courseLabel(c);
     const title = courseTitle(c);
     const teacher = teacherFor(c).name;
+    const kind = markKind(c);
+    const source = c.evaluationsPending && big == null ? "Loading…"
+      : kind === "current" && !c.saved ? "" : markSource(c, kind);
     const row = el(`
-      <button type="button" class="g-row course-card" style="--tint:${subjectStyle(c.code || label).from}" aria-label="${escapeHtml(title)}, ${escapeHtml(label)}, ${big == null ? "no mark" : fmtPercent(big)}">
+      <button type="button" class="g-row course-card" style="--tint:${subjectStyle(c.code || label).from}" aria-label="${escapeHtml(title)}, ${escapeHtml(label)}, ${big == null ? "no mark" : fmtPercent(big)}${source ? `, ${source}` : ""}">
         ${subjectBadge(c.code || label)}
         <span class="g-row-main">
           <b>${escapeHtml(title)}</b>
-          <small>${escapeHtml([label, teacher, c.evaluationsPending && big == null ? "Loading…" : c.saved ? "Last saved mark" : markKind(c) === "estimate" ? "Estimated" : ""].filter(Boolean).join(" · "))}</small>
+          <small>${escapeHtml([label, source, teacher].filter(Boolean).join(" · "))}</small>
         </span>
         <span class="g-row-value cc-mark">${pct(big)}</span>
         <span class="g-chev">${GLYPHS.chevron}</span>
@@ -541,15 +586,14 @@ function greeting() {
 }
 
 /** "Overall Average Over Time": one point per saved snapshot. */
-function trendPage(codes) {
+function trendPage(codes, terms) {
   const page = el(`<section class="g-page g-hero" aria-label="Overall average over time"></section>`);
   const rows = getSnapshots()
     .map((s) => {
-      const marks = codes.map((code) => s.marks[code]).filter(Number.isFinite);
       const date = Date.parse(s.date);
       return {
         date,
-        value: marks.length ? marks.reduce((a, b) => a + b, 0) / marks.length : null,
+        value: snapshotAverage(s, codes, terms),
         label: Number.isFinite(date) ? new Date(date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "",
       };
     })

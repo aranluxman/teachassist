@@ -5,7 +5,7 @@ import { cleanChat, geminiRequest, replyText, isCrisis, torontoDay } from "../sr
 const c = cleanChat({ messages: [{ role: "user", text: " hi " }, { role: "assistant", text: "Hello" }, { role: "user", text: "What is a mole?" }], marks: [{ name: "Chemistry", mark: 84.36 }, { name: "", mark: 9 }] });
 assert.strictEqual(c.messages.length, 3);
 assert.strictEqual(c.messages[0].text, "hi");
-assert.deepStrictEqual(c.marks, [{ name: "Chemistry", mark: 84.4, items: [] }]);
+assert.deepStrictEqual(c.marks, [{ name: "Course 1", mark: 84.4, items: [] }]);
 assert.strictEqual(cleanChat({ messages: [{ role: "system", text: "x" }] }), null);
 assert.strictEqual(cleanChat({ messages: [{ role: "user", text: "q" }, { role: "assistant", text: "a" }] }), null);
 assert.strictEqual(cleanChat({ messages: [] }), null);
@@ -14,7 +14,7 @@ assert.strictEqual(cleanChat({ messages: new Array(20).fill({ role: "user", text
 // Gemini shape: assistant → model; marks only in the system text when shared.
 const r = geminiRequest(c);
 assert.deepStrictEqual(r.contents.map((m) => m.role), ["user", "model", "user"]);
-assert.match(r.systemInstruction.parts[0].text, /Chemistry: 84.4%/);
+assert.match(r.systemInstruction.parts[0].text, /Course 1: 84.4%/);
 assert.doesNotMatch(geminiRequest({ ...c, marks: [] }).systemInstruction.parts[0].text, /shared/);
 
 assert.strictEqual(replyText({ candidates: [{ content: { parts: [{ text: "A mole is " }, { text: "6.02e23." }] } }] }), "A mole is 6.02e23.");
@@ -51,9 +51,9 @@ const items = cleanItems([
 assert.strictEqual(items.length, 15);
 assert.strictEqual(items.at(-1).name, "Lab Report");
 assert.ok(!JSON.stringify(items).includes("secret"), "teacher comments are dropped");
-const withItems = cleanChat({ messages: [{ role: "user", text: "weakest?" }], marks: [{ name: "Biology", mark: 81, items: [{ name: "Cell Lab", category: "T", percent: 68, weight: 10 }] }] });
+const withItems = cleanChat({ messages: [{ role: "user", text: "weakest?" }], marks: [{ name: "SBI3U1", mark: 81, items: [{ name: "Cell Lab", category: "T", percent: 68, weight: 10 }] }] });
 const sys = geminiRequest(withItems).systemInstruction.parts[0].text;
-assert.match(sys, /Biology: 81%\n    • Cell Lab \[T\]: 68%, weight 10/);
+assert.match(sys, /SBI3U1: 81%\n    • Cell Lab \[T\]: 68%, weight 10/);
 assert.match(marksText([{ name: "Math", mark: null, items: [] }]), /no mark yet/);
 console.log("chat assessment tests passed");
 
@@ -89,3 +89,14 @@ const gmix = geminiRequest(mixed).contents[1].parts;
 assert.deepStrictEqual(gmix[0], { text: "What is this?" });
 assert.deepStrictEqual(gmix[1], { inlineData: { mimeType: "image/png", data: px } });
 console.log("chat image tests passed");
+
+assert.doesNotMatch(geminiErrorMessage(500, { error: { status: "fixture detail", message: "fixture detail" } }), /fixture detail/);
+
+const priorPhoto = { role: "user", text: "First question", images: [{ mime: "image/png", data: px }] };
+const nextQuestion = cleanChat({
+  messages: [priorPhoto, { role: "assistant", text: "Answer" }, { role: "user", text: "Follow-up" }],
+  marks: [{ name: "Custom class label", mark: 86, items: [{ name: "Lab", weight: null }] }],
+});
+assert.equal(nextQuestion.marks[0].items[0].weight, null, "a missing weight stays unknown");
+assert.doesNotMatch(JSON.stringify(geminiRequest(nextQuestion)), /inlineData|Custom class label/);
+assert.equal(cleanChat({ messages: [priorPhoto, { role: "user", text: "" }] }), null);

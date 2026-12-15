@@ -1,9 +1,9 @@
-import { deviceStore } from './device-store.js';
+import { deviceStore, demoSession } from './device-store.js';
 
 // Personal tools stay in this browser, separated by account and demo mode.
 // A shared-computer sign-in keeps them in this tab only (device-store.js).
 export function accountKey() {
-  return localStorage.getItem('ta_demo_mode') === '1' ? 'demo' : deviceStore().getItem('ta_student_number') || 'guest';
+  return demoSession() ? 'demo' : deviceStore().getItem('ta_student_number') || 'guest';
 }
 export function readStudentData(name, fallback) {
   try { return JSON.parse(deviceStore().getItem(`ta-tools:${accountKey()}:${name}`)) ?? fallback; }
@@ -22,4 +22,10 @@ export function forgetStudentData(studentNumber) {
       if (key === `ta-personal:${studentNumber}` || key?.startsWith(`ta-tools:${studentNumber}:`)) store.removeItem(key);
     }
   }
+}
+
+/** Postgres and browser timestamps can represent the same instant differently. */
+export const editTime = (value) => Date.parse(value) || 0;
+export function nextEdit(previous) {
+  return new Date(Math.max(Date.now(), editTime(previous) + 1)).toISOString();
 }

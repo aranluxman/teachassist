@@ -13,7 +13,13 @@ const SETTINGS_VIEWS = ["theme", "accessibility", "experience", "notifications",
 export function parseRoute(hash) {
   const [head = "", ...rest] = String(hash || "").replace(/^#\/?/, "").split("/");
   const screen = head.toLowerCase();
-  const arg = decodeURIComponent(rest.join("/") || "");
+  let arg;
+  try {
+    arg = decodeURIComponent(rest.join("/"));
+  } catch {
+    // A truncated or hand-edited escape in a bookmark must not stop app boot.
+    return { screen: "courses", arg: "" };
+  }
   if (!SCREENS.includes(screen)) return { screen: "courses", arg: "" };
   if (screen === "course" && !arg) return { screen: "courses", arg: "" };
   if (screen === "guidance" && arg && !GUIDANCE_VIEWS.includes(arg)) return { screen: "guidance", arg: "" };

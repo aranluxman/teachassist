@@ -3,7 +3,7 @@
 // ----------------------------------------------------------------------------
 // This is a live TeachAssist client: you sign in with your YRDSB
 // student number + password, the Cloudflare Worker logs into ta.yrdsb.ca and
-// returns your marks, and this app renders them. No database, no manual entry.
+// returns your marks, and this app renders them. The Worker also manages Supabase backups.
 // ============================================================================
 
 // Sign-in deploys with this site through Cloudflare Pages advanced mode and
