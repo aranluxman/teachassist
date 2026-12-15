@@ -92,7 +92,7 @@ export function cleanEvent(e) {
     title,
     type: typeOf(e.type),
     date: e.date,
-    time: /^\d{2}:\d{2}$/.test(e.time || "") ? e.time : "",
+    time: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(e.time || "") ? e.time : "",
     course: String(e.course || "").slice(0, 40),
     notes: String(e.notes || "").slice(0, 1000),
     done: e.done === true,
@@ -140,10 +140,16 @@ export function deleteEvent(id) {
 
 /** Remember which reminders went out (device-only; not backed up). */
 export function markNotified(id, leads) {
+  markReminderBatch([{ event: { id }, leads }]);
+}
+
+export function markReminderBatch(reminders) {
   const s = readCalendar();
-  const e = s.events[id];
-  if (!e) return;
-  e.notified = { ...(e.notified || {}), ...Object.fromEntries(leads.map((l) => [l, true])) };
+  for (const { event, leads } of reminders) {
+    const e = s.events[event.id];
+    if (!e || e.deleted || (event.updatedAt && e.updatedAt !== event.updatedAt)) continue;
+    e.notified = { ...(e.notified || {}), ...Object.fromEntries(leads.map((l) => [l, true])) };
+  }
   write(s);
 }
 
@@ -181,8 +187,8 @@ export function mergeRemoteEvents(local, remoteNotes) {
     if (!r) continue;
     const l = out.events[r.id];
     if (!l || editTime(r.updatedAt) > editTime(l.updatedAt)) {
-      // Keep this device's sent-reminder marks when the date is unchanged.
-      out.events[r.id] = { ...r, notified: l && l.date === r.date ? l.notified || {} : {} };
+      // Moving an event to a new date or time resets reminders on every device.
+      out.events[r.id] = { ...r, notified: l && !l.deleted && l.date === r.date && l.time === r.time ? l.notified || {} : {} };
       out.dirty = out.dirty.filter((id) => id !== r.id);
     } else if (editTime(l.updatedAt) > editTime(r.updatedAt) && !out.dirty.includes(r.id)) {
       out.dirty.push(r.id);

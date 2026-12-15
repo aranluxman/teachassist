@@ -242,6 +242,8 @@ for (const [binary, options] of [
       await click(".gh-cal-btn:not(.gh-ai-btn)");
       await find(".cal-app");
       await fits("Calendar");
+      assert.equal(await execute("return document.querySelector('.cal-app [data-push]').checked"), false,
+        "no device reminders before permission is granted");
       await click(".cal-app [data-add]");
       await find('[role="dialog"]');
       await checkLabels("Add event");

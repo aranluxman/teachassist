@@ -164,3 +164,62 @@ test("Calendar is wired in: route, Guidance button under Notes under GPA, styles
   assert.match(read("frontend/notifications-sw.js"), /css\/calendar\.css/);
   assert.match(read("frontend/js/notifications.js"), /checkCalendarReminders\(\);/);
 });
+
+test("simultaneous reminders share one notice and device alerts respect privacy", async t => {
+  const { saveEvent, dueReminders } = await import("../frontend/js/calendar-store.js");
+  const { checkCalendarReminders, permissionState } = await import("../frontend/js/notifications.js");
+  const notices = [], device = [];
+  const now = new Date(2026, 10, 13, 12);
+  saveEvent({ title: "Essay", date: "2026-11-14" });
+  saveEvent({ title: "Lab", date: "2026-11-15" });
+  globalThis.window = { isSecureContext: true, dispatchEvent: e => notices.push(e.detail) };
+  t.after(() => { delete globalThis.window; delete globalThis.Notification; });
+  assert.equal(permissionState(), "unsupported");
+  globalThis.Notification = window.Notification = class {
+    static permission = "default";
+    constructor(title, options) { device.push([title, options.body]); }
+  };
+  assert.equal(permissionState(), "default");
+  window.Notification.permission = "granted";
+  assert.equal(permissionState(), "granted");
+  let writes = 0;
+  const set = localStorage.setItem;
+  localStorage.setItem = (...args) => { writes++; set(...args); };
+  checkCalendarReminders(now);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].body, /Essay is tomorrow.*Lab is in 2 days/);
+  assert.equal(writes, 1);
+  assert.deepEqual(device, [["2 calendar reminders", "Open TeachAssist to check your calendar."]]);
+  assert.equal(dueReminders(now).length, 0);
+  checkCalendarReminders(now);
+  assert.equal(notices.length, 1);
+});
+
+test("storage failure cannot interrupt startup or keep repeating a calendar alert", async t => {
+  const { saveEvent, dueReminders, saveCalendarSettings } = await import("../frontend/js/calendar-store.js");
+  const { checkCalendarReminders } = await import("../frontend/js/notifications.js");
+  const now = new Date(2026, 10, 13, 12);
+  saveCalendarSettings({ push: false });
+  saveEvent({ title: "Study", date: "2026-11-14" });
+  let count = 0;
+  globalThis.window = { dispatchEvent() { count++; } };
+  t.after(() => { delete globalThis.window; });
+  const set = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error("quota"); };
+  checkCalendarReminders(now);
+  checkCalendarReminders(now);
+  localStorage.setItem = set;
+  checkCalendarReminders(now);
+  assert.equal(count, 1);
+  assert.deepEqual(dueReminders(now), []);
+});
+
+test("moving the time on a second device resets reminders for that event", async () => {
+  const { saveEvent, mergeRemoteEvents, eventToNote } = await import("../frontend/js/calendar-store.js");
+  const earlier = saveEvent({ title: "Test", date: "2026-11-14", time: "09:00" });
+  const later = saveEvent({ ...earlier, time: "10:45" });
+  const local = { events: { [earlier.id]: { ...earlier, notified: { 1: true } } }, dirty: [] };
+  const merged = mergeRemoteEvents(local, [eventToNote(later)]);
+  assert.deepEqual(merged.events[earlier.id].notified, {});
+});

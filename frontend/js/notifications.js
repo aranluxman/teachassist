@@ -3,7 +3,12 @@ import { getCourses, isDemo, isLoggedIn, loginScope } from './ta-client.js';
 import { marksHidden } from './motion.js';
 
 import { preferences } from './personalization.js';
-import { dueReminders, markNotified, calendarSettings } from './calendar-store.js';
+import { dueReminders, markReminderBatch, calendarSettings } from './calendar-store.js';
+import { appLocked } from './app-lock.js';
+
+export const permissionState = () =>
+  typeof window !== 'undefined' && window.isSecureContext && window.Notification
+    ? window.Notification.permission : 'unsupported';
 
 // minChange: only alert for marks that move at least this many points.
 // belowGoal: alert when a course drops under its Dreams goal (or the overall target).
@@ -51,26 +56,42 @@ export function inQuietHours(prefs, date = new Date()) {
 export async function notify(title, body, deviceBody = body) {
   const account = loginScope();
   window.dispatchEvent(new CustomEvent('ta:notice', { detail: { title, body } }));
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (permissionState() !== 'granted') return;
   if (inQuietHours(notificationPreferences())) return; // the in-app notice above still shows
   try {
     const registration = await navigator.serviceWorker?.getRegistration();
-    if (account !== loginScope() || !isLoggedIn()) return;
+    if (account !== loginScope() || !isLoggedIn() || appLocked()) return;
     if (registration) await registration.showNotification(title, { body: deviceBody, icon: 'icons/icon-192.png', tag: 'teachassist' });
     else new Notification(title, { body: deviceBody, tag: 'teachassist' });
   } catch { /* The in-page notice remains available on unsupported browsers. */ }
 }
-/** Calendar: 1 week / 3 days / 1 day before a test or due date (calendar-store.js). */
+// The page has one notice and the OS replaces notifications with the same tag.
+// Show one summary so simultaneous reminders don't silently overwrite each other.
+let lastUnstoredBatch = '';
 export function checkCalendarReminders(now = new Date()) {
   const settings = calendarSettings();
-  for (const { event, days, leads } of dueReminders(now, settings)) {
-    markNotified(event.id, leads);
-    const when = days === 0 ? 'is today' : days === 1 ? 'is tomorrow' : `is in ${days} days`;
-    const date = new Date(event.date + 'T00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-    const body = `${event.title} ${when} (${date}).`;
+  const due = dueReminders(now, settings);
+  if (!due.length || appLocked()) return;
+  const batch = JSON.stringify([loginScope(), due.map(({ event, leads }) => [event.id, event.updatedAt, leads])]);
+  if (batch !== lastUnstoredBatch) {
+    const title = due.length === 1 ? 'Calendar reminder' : `${due.length} calendar reminders`;
+    const lines = due.slice(0, 3).map(({ event, days }) => {
+      const when = days === 0 ? 'is today' : days === 1 ? 'is tomorrow' : `is in ${days} days`;
+      const date = new Date(event.date + 'T00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+      return `${event.title} ${when} (${date}).`;
+    });
+    if (due.length > lines.length) lines.push(`See ${due.length - lines.length} more in Calendar.`);
+    const body = lines.join(' ');
     const privateAlert = notificationPreferences().private || marksHidden();
-    if (settings.push) void notify('Calendar reminder', body, privateAlert ? 'Open TeachAssist to check your calendar.' : body);
-    else window.dispatchEvent(new CustomEvent('ta:notice', { detail: { title: 'Calendar reminder', body } }));
+    if (settings.push) void notify(title, body, privateAlert ? 'Open TeachAssist to check your calendar.' : body);
+    else window.dispatchEvent(new CustomEvent('ta:notice', { detail: { title, body } }));
+  }
+  try {
+    markReminderBatch(due);
+    lastUnstoredBatch = '';
+  } catch {
+    // Keep the dashboard usable with full storage and retry without repeating the alert.
+    lastUnstoredBatch = batch;
   }
 }
 export function startNotificationChecks() {
@@ -86,7 +107,7 @@ export function startNotificationChecks() {
   });
   let checking = false, lastCheck = Date.now();
   setInterval(async () => {
-    if (document.hidden || !isLoggedIn()) return;
+    if (document.hidden || !isLoggedIn() || appLocked()) return;
     checkCalendarReminders();
     const prefs = notificationPreferences();
     if (isDemo() || checking || !(prefs.marks || prefs.unavailable || prefs.belowGoal) || Date.now() - lastCheck < 5 * 60000) return;

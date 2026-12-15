@@ -7,7 +7,8 @@
 
 import { el, escapeHtml, openSheet, closeSheet, courseTitle } from "./courses.js";
 import { GLYPHS } from "./ui-kit.js";
-import { getCourses } from "./ta-client.js";
+import { getCourses, loginScope } from "./ta-client.js";
+import { permissionState } from "./notifications.js";
 import { splitByTerm } from "./term.js";
 import { preferences } from "./personalization.js";
 import {
@@ -54,6 +55,7 @@ async function courseOptions() {
 
 /** Render the planner into the Guidance screen. */
 export async function renderCalendar(container, signal) {
+  const account = loginScope();
   container.innerHTML = "";
   const nav = el(`<div class="detail-nav"><button class="back-btn">Guidance</button><div class="detail-titlewrap"><div class="detail-title">Calendar</div><div class="detail-subtitle">Tests, assignments and due dates</div></div><div></div></div>`);
   nav.querySelector(".back-btn").onclick = () => window.AppNav.toGuidance();
@@ -102,11 +104,11 @@ export async function renderCalendar(container, signal) {
             ${REMINDER_LEADS.map((l) => `<label class="cal-check"><input type="checkbox" data-lead="${l}"><span>${l === 7 ? "1 week" : l === 1 ? "1 day" : `${l} days`} before</span></label>`).join("")}
           </div>
           <div class="cal-checks">
-            <label class="cal-check"><input type="checkbox" data-push><span class="cal-check-icon">${I.phone}</span><span>Phone notifications<small>(in-app / mobile)</small></span></label>
+            <label class="cal-check"><input type="checkbox" data-push><span class="cal-check-icon">${I.phone}</span><span>Device notifications<small>While the app is open</small></span></label>
             <label class="cal-check is-soon"><input type="checkbox" disabled><span class="cal-check-icon">${I.mail}</span><span>Email reminders<small>Coming soon</small></span></label>
           </div>
         </div>
-        <p class="cal-push-note small muted" hidden></p>
+        <p class="cal-push-note small muted" role="status" hidden></p>
       </section>
     </div>
   </div>`);
@@ -266,12 +268,16 @@ export async function renderCalendar(container, signal) {
     app.querySelector("[data-reminders]").checked = s.reminders;
     app.querySelectorAll("[data-lead]").forEach((b) => { b.checked = !!s.leads[b.dataset.lead]; b.disabled = !s.reminders; });
     const push = app.querySelector("[data-push]");
-    push.checked = s.push && pushAllowed();
-    push.disabled = !s.reminders;
+    const permission = permissionState();
+    push.checked = s.push && permission === "granted";
+    push.disabled = !s.reminders || permission === "unsupported" || permission === "denied";
     const note = app.querySelector(".cal-push-note");
-    const denied = "Notification" in window && Notification.permission === "denied";
-    note.hidden = !(s.push && denied);
-    note.textContent = "Phone notifications are blocked for this site. Turn them on in your browser settings; reminders still show in the app.";
+    note.hidden = !s.reminders || permission === "granted";
+    note.textContent = permission === "unsupported"
+      ? "This browser only supports reminders inside the app."
+      : permission === "denied"
+        ? "Device notifications are blocked in your browser settings. Reminders still appear in the app."
+        : "Allow device notifications to receive alerts outside the app while it is open.";
   };
 
   // ── Sheets ───────────────────────────────────────────────────────────────
@@ -364,16 +370,27 @@ export async function renderCalendar(container, signal) {
   app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { ui.tab = b.dataset.tab; draw(); }));
   app.querySelector("[data-view-all]").onclick = () => { ui.tab = "upcoming"; draw(); main.scrollIntoView({ behavior: "smooth", block: "start" }); };
   app.querySelectorAll("[data-quick]").forEach((b) => (b.onclick = () => openEventSheet({ type: b.dataset.quick })));
-  app.querySelector("[data-reminders]").onchange = (ev) => { saveCalendarSettings({ reminders: ev.target.checked }); drawSettings(); };
-  app.querySelectorAll("[data-lead]").forEach((b) => (b.onchange = () => saveCalendarSettings({ leads: { ...calendarSettings().leads, [b.dataset.lead]: b.checked } })));
+  function persistSettings(patch) {
+    if (signal?.aborted || account !== loginScope()) return;
+    try {
+      saveCalendarSettings(patch);
+      drawSettings();
+    } catch {
+      drawSettings();
+      const note = app.querySelector(".cal-push-note");
+      note.hidden = false;
+      note.textContent = "Couldn’t save reminder settings. Check available browser storage.";
+    }
+  }
+  app.querySelector("[data-reminders]").onchange = (ev) => persistSettings({ reminders: ev.target.checked });
+  app.querySelectorAll("[data-lead]").forEach((b) => (b.onchange = () => persistSettings({ leads: { ...calendarSettings().leads, [b.dataset.lead]: b.checked } })));
   app.querySelector("[data-push]").onchange = async (ev) => {
     const want = ev.target.checked;
-    if (want && "Notification" in window && Notification.permission === "default") {
+    if (want && permissionState() === "default") {
+      ev.target.disabled = true;
       try { await Notification.requestPermission(); } catch { /* older browsers */ }
     }
-    if (signal?.aborted) return;
-    saveCalendarSettings({ push: want && pushAllowed() });
-    drawSettings();
+    persistSettings({ push: want && permissionState() === "granted" });
   };
 
   // Redraw when another tab (or the cloud) changes events.
@@ -382,9 +399,4 @@ export async function renderCalendar(container, signal) {
 
   draw();
   void syncCalendar();
-}
-
-/** True when phone notifications can actually be shown. */
-function pushAllowed() {
-  return !("Notification" in window) || Notification.permission !== "denied";
 }
