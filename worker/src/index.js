@@ -664,9 +664,8 @@ function parseReportCourseMark(html) {
 // The SAME colours also appear on the "Analysis/Trends" rows, but those contain
 // only plot images (no "%"), so we skip any coloured row without a percent.
 //
-// One entry is emitted per category: { name, category, percent, weight } where
-// `weight` = the Weighting column and `percent` = the Student Achievement (the
-// last percent in the row). The strand colour is read off the <tr> (not a <td>).
+// Keep the term weighting and the share of the entire course separate.
+// The final row spans the first two columns, leaving only a course weight.
 // ============================================================================
 
 /**
@@ -674,7 +673,9 @@ function parseReportCourseMark(html) {
  * @property {string} name      category label, e.g. "Knowledge/Understanding"
  * @property {string} category  strand label from the row's background colour
  * @property {number} percent   student achievement for the category
- * @property {number|null} weight  the category weighting, when present
+ * @property {boolean} summary   identifies a category row, not a task
+ * @property {number|null} weight  term weight (course weight for the final)
+ * @property {number|null} courseWeight  share of the entire course
  */
 
 /**
@@ -684,14 +685,14 @@ function parseReportCourseMark(html) {
 async function parseEvaluations(html) {
   /** @type {Evaluation[]} */
   const evaluations = [];
-  let row = null; // { category, buf } for the currently-open <tr>
+  let row = null; // { category, cells } for the currently-open <tr>
 
   const rewriter = new HTMLRewriter()
     .on("tr", {
       element(el) {
         // The strand is identified by the ROW's background colour.
         const colour = cellColour(el);
-        const current = { category: colour ? STRAND_COLOURS[colour] : null, buf: "" };
+        const current = { category: colour ? STRAND_COLOURS[colour] : null, cells: [] };
         row = current;
         el.onEndTag(() => {
           flushCategoryRow(current, evaluations);
@@ -699,10 +700,13 @@ async function parseEvaluations(html) {
         });
       },
     })
-    // Universal text capture routed into the open row.
-    .on("*", {
+    // A blank achievement cell must never promote a weight to a grade.
+    .on("td", {
+      element() {
+        if (row) row.cells.push("");
+      },
       text(t) {
-        if (row) row.buf += t.text;
+        if (row?.cells.length) row.cells[row.cells.length - 1] += t.text;
       },
     });
 
@@ -731,23 +735,23 @@ function normaliseHex(value) {
   return m ? value.trim().replace(/^#/, "").toLowerCase() : null;
 }
 
-/**
- * Turn one strand-coloured summary row into a category Evaluation. Skips rows
- * that are not strand-coloured, and coloured rows with no percent (e.g. the
- * Analysis/Trends plot rows). `weight` = first percent (Weighting column);
- * `percent` = last percent (Student Achievement column).
- */
+/** Skip plots and rows without a posted achievement. */
 function flushCategoryRow(rowState, out) {
-  if (!rowState.category) return;
-  const text = collapseWhitespace(rowState.buf);
-  const pcts = [...text.matchAll(/([\d.]+)\s*%/g)].map((m) => parseFloat(m[1]));
-  if (!pcts.length) return; // coloured but no marks (e.g. the plot rows)
-  const name = (text.split(/[\d.]+\s*%/)[0] || "").trim() || rowState.category;
+  const cells = rowState.cells;
+  if (!rowState.category || cells.length < 3) return;
+  const percentage = (cell) => {
+    const m = decodeEntities(cell).match(/^\s*(\d+(?:\.\d+)?)\s*%/);
+    return m ? Number(m[1]) : null;
+  };
+  const percent = percentage(cells.at(-1));
+  if (percent == null) return;
   out.push({
-    name,
+    name: collapseWhitespace(cells[0]) || rowState.category,
     category: rowState.category,
-    percent: pcts[pcts.length - 1],
-    weight: pcts.length > 1 ? pcts[0] : null,
+    summary: true,
+    percent,
+    weight: percentage(cells[1]),
+    courseWeight: percentage(cells.at(-2)),
   });
 }
 

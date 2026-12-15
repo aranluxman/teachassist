@@ -29,8 +29,16 @@ function itemPercent(e) {
   const strands = Array.isArray(e?.strands) ? e.strands.map((s) => s?.percent).filter(Number.isFinite) : [];
   return strands.length ? strands.reduce((a, b) => a + b, 0) / strands.length : null;
 }
+/** Older backups predate the summary flag and use a shorter final category. */
+export function categorySummary(evals) {
+  return Array.isArray(evals) && evals.length > 0 && evals.every((e) =>
+    e?.category && !e.strands?.length && (e.summary === true || e.name === e.category ||
+      (e.category === "Final" && e.name === "Final/Culminating")));
+}
+
 /** A course's assessments in compact form. Duplicate names get #2, #3… */
 export function courseItems(course) {
+  if (categorySummary(course?.evaluations)) return [];
   const seen = new Map();
   return (Array.isArray(course?.evaluations) ? course.evaluations : []).flatMap((e) => {
     const name = String(e?.name || "").trim().slice(0, 120);

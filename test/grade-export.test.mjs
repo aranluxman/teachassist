@@ -65,3 +65,13 @@ test('the spreadsheet identifies saved and estimated marks', () => {
   assert.match(lines[1], /,Last saved mark$/);
   assert.match(lines[2], /,Estimated mark$/);
 });
+
+test('a summary CSV uses course weight and leaves unposted category marks blank', () => {
+  const evaluations = [
+    { name: "Knowledge", category: "Knowledge", summary: true, weight: 100, courseWeight: 70, percent: 90 },
+    { name: "Final/Culminating", category: "Final", summary: true, percent: 0, weight: 30 },
+  ];
+  const csv = gradesCsv([{ ...courses[0], evaluations }], "detailed");
+  assert.match(csv, /,Category summary,Knowledge,90,,,70,,/);
+  assert.match(csv, /,Category summary,Final\/Culminating,,,,30,,/);
+});

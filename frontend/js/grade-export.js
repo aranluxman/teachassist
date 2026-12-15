@@ -10,7 +10,7 @@
 import { courseTitle, courseLabel } from "./courses.js";
 import { displayMark, markSource } from "./ta-client.js";
 import { teacherFor } from "./teachers.js";
-import { realMark } from "./history.js";
+import { realMark, categorySummary } from "./history.js";
 
 const round = (v) => (typeof v === "number" && isFinite(v) ? Math.round(v * 10) / 10 : "");
 
@@ -36,7 +36,14 @@ export function gradesCsv(courses, kind = "simple") {
     const rows = [["Course code", "Course", "Assessment", "Strand", "Mark (%)", "Score", "Out of", "Weight", "Date", "Feedback"]];
     for (const c of list) {
       const code = courseLabel(c), name = courseTitle(c);
-      for (const e of Array.isArray(c.evaluations) ? c.evaluations : []) {
+      const evals = Array.isArray(c.evaluations) ? c.evaluations : [];
+      const summary = categorySummary(evals);
+      for (const e of evals) {
+        if (summary) {
+          rows.push([code, name, "Category summary", e.name || e.category, round(realMark(e.percent)),
+            "", "", round(e.courseWeight ?? e.weight), "", ""]);
+          continue;
+        }
         const parts = Array.isArray(e?.strands) && e.strands.length ? e.strands : [e];
         for (const p of parts) {
           rows.push([code, name, e?.name || "", p?.category || "", round(p?.percent),

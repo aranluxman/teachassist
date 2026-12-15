@@ -91,8 +91,8 @@ function isErrorRedirect(url) {
 var numericId = (value) => typeof value === "string" && /^\d+$/.test(value) ? value : null;
 function describe(url) {
   if (!url) return "";
-  const keys2 = [...new Set(url.searchParams.keys())];
-  return url.pathname + (keys2.length ? `?${keys2.join("&")}` : "");
+  const keys = [...new Set(url.searchParams.keys())];
+  return url.pathname + (keys.length ? `?${keys.join("&")}` : "");
 }
 function note(trace, line) {
   if (trace && trace.length < 20) trace.push(line);
@@ -412,11 +412,11 @@ async function sealCredential(secret, studentNumber, password, now = Date.now(),
   return `${VERSION}.${b64url(iv)}.${b64url(data)}`;
 }
 async function openCredentialBox(secrets, studentNumber, box, now = Date.now()) {
-  const keys2 = keyList(secrets);
-  if (!keys2.length || !studentNumber || typeof box !== "string" || box.length > 2048) return null;
+  const keys = keyList(secrets);
+  if (!keys.length || !studentNumber || typeof box !== "string" || box.length > 2048) return null;
   const parts = box.split(".");
   if (parts.length !== 3 || parts[0] !== VERSION) return null;
-  for (const secret of keys2) {
+  for (const secret of keys) {
     let plain;
     try {
       plain = await crypto.subtle.decrypt(
@@ -447,7 +447,7 @@ async function revokeLogin(kv, loginId) {
 }
 
 // worker/src/keys.js
-var distinct = (...keys2) => [...new Set(keys2.filter(Boolean))];
+var distinct = (...keys) => [...new Set(keys.filter(Boolean))];
 var sessionKeys = (env) => distinct(env.SESSION_SECRET, env.API_KEY);
 var vaultKeys = (env) => distinct(env.VAULT_SECRET, env.API_KEY);
 var idKey = (env) => env.API_KEY || "";
@@ -882,16 +882,19 @@ async function parseEvaluations(html) {
   const rewriter = new HTMLRewriter().on("tr", {
     element(el) {
       const colour = cellColour(el);
-      const current = { category: colour ? STRAND_COLOURS[colour] : null, buf: "" };
+      const current = { category: colour ? STRAND_COLOURS[colour] : null, cells: [] };
       row = current;
       el.onEndTag(() => {
         flushCategoryRow(current, evaluations);
         if (row === current) row = null;
       });
     }
-  }).on("*", {
+  }).on("td", {
+    element() {
+      if (row) row.cells.push("");
+    },
     text(t) {
-      if (row) row.buf += t.text;
+      if (row?.cells.length) row.cells[row.cells.length - 1] += t.text;
     }
   });
   await rewriter.transform(new Response(html)).arrayBuffer();
@@ -912,16 +915,21 @@ function normaliseHex(value) {
   return m ? value.trim().replace(/^#/, "").toLowerCase() : null;
 }
 function flushCategoryRow(rowState, out) {
-  if (!rowState.category) return;
-  const text2 = collapseWhitespace(rowState.buf);
-  const pcts = [...text2.matchAll(/([\d.]+)\s*%/g)].map((m) => parseFloat(m[1]));
-  if (!pcts.length) return;
-  const name = (text2.split(/[\d.]+\s*%/)[0] || "").trim() || rowState.category;
+  const cells = rowState.cells;
+  if (!rowState.category || cells.length < 3) return;
+  const percentage = (cell) => {
+    const m = decodeEntities(cell).match(/^\s*(\d+(?:\.\d+)?)\s*%/);
+    return m ? Number(m[1]) : null;
+  };
+  const percent = percentage(cells.at(-1));
+  if (percent == null) return;
   out.push({
-    name,
+    name: collapseWhitespace(cells[0]) || rowState.category,
     category: rowState.category,
-    percent: pcts[pcts.length - 1],
-    weight: pcts.length > 1 ? pcts[0] : null
+    summary: true,
+    percent,
+    weight: percentage(cells[1]),
+    courseWeight: percentage(cells.at(-2))
   });
 }
 var EXTRA_STRAND_COLOURS = { ffdddd: "Attendance and Participation" };

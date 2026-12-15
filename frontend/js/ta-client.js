@@ -13,7 +13,7 @@
 
 import { requestSignal } from "./request-signal.js";
 import { deviceStore, isSharedDevice, demoSession } from "./device-store.js";
-import { readHistory, recordSnapshot, realMark, courseItems, diffItems, reasonPull, inSnapshotTerm } from "./history.js";
+import { readHistory, recordSnapshot, realMark, categorySummary, courseItems, diffItems, reasonPull, inSnapshotTerm } from "./history.js";
 import { courseTerm } from "./term.js";
 import { WORKER_URL } from "./config.js";
 import { DEMO_COURSES, DEMO_SCRAPED_AT } from "./demo-data.js";
@@ -250,13 +250,12 @@ export function estimatedMark(c) {
   // The summary fallback has one row per category, with the actual
   // category weight. A zero in that table can be an unposted final.
   // Keep genuine zero scores on individual assignments in the calculation.
-  const summary = evals.length && evals.every((e) =>
-    e?.category && !e.strands?.length && (e.summary === true || e.name === e.category));
-  if (summary) {
+  if (categorySummary(evals)) {
     let sum = 0, total = 0;
     for (const row of evals) {
       if (realMark(row.percent) == null) continue;
-      const weight = Number.isFinite(row.weight) && row.weight >= 0 ? row.weight : 1;
+      const share = row.courseWeight ?? row.weight;
+      const weight = Number.isFinite(share) && share >= 0 ? share : 1;
       sum += row.percent * weight;
       total += weight;
     }

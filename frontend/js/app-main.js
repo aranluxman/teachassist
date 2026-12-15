@@ -110,7 +110,7 @@ async function fillInWhenLoaded(course, arg, visit) {
     () => withoutPending(course),
   );
   const here = parseRoute(location.hash);
-  if (visit === navigation && currentScreen === "detail" && here.screen === "course" && here.arg === arg) openCourseDetail(screens.detail, full);
+  if (visit === navigation && currentScreen === "detail" && here.screen === "course" && here.arg === arg) openCourseDetail(screens.detail, full, view.signal);
 }
 async function render({ screen, arg }) {
   const visit = ++navigation;
@@ -132,7 +132,7 @@ async function render({ screen, arg }) {
     if (!course) { go("courses", "", { replace: true }); return render({ screen: "courses" }); }
     showScreen("detail");
     if (course.evaluationsPending) fillInWhenLoaded(course, arg, visit);
-    return openCourseDetail(screens.detail, course);
+    return openCourseDetail(screens.detail, course, signal);
   }
   showScreen(screen);
   const target = screens[screen];

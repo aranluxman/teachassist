@@ -9,6 +9,7 @@
 
 import { requestSignal } from "./request-signal.js";
 import { el, escapeHtml, courseLabel } from "./courses.js";
+import { categorySummary } from "./history.js";
 import { getCourses, isDemo, loginScope, sessionToken, workerUrl, displayMark } from "./ta-client.js";
 import { readStudentData, writeStudentData } from "./student-store.js";
 
@@ -90,6 +91,7 @@ export function formatReply(text) {
  */
 export function shareableItems(course) {
   const evals = Array.isArray(course?.evaluations) ? course.evaluations : [];
+  if (categorySummary(evals)) return [];
   return evals.slice(-15).flatMap((e) => {
     if (!e?.name) return [];
     let percent = Number.isFinite(e.percent) ? e.percent : null;

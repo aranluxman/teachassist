@@ -15,11 +15,10 @@ import { courseMeta, roomLabel } from "./course-names.js";
 import { teacherFor, editTeacher } from "./teachers.js";
 import { preferences } from "./personalization.js";
 import { displayMark, markKind, markSource } from "./ta-client.js";
-import { realMark } from "./history.js";
+import { realMark, categorySummary } from "./history.js";
 import { evaluationPhotos } from "./evaluation-photos.js";
 import { animateGauge, countUp, marksHidden, motionEnabled, mountThumb, previousValue, rememberValue, replay } from "./motion.js";
 
-let activeSeg = "evals";
 
 /** Map a category label to its strand key: k / t / c / a / f (or ""). */
 export function strandKey(category) {
@@ -87,19 +86,24 @@ function weightedMean(list) {
 
 /** Compare the same weighted task list with and without this assessment. */
 export function evaluationImpact(e, evals) {
+  if (categorySummary(evals)) return null;
   const without = weightedMean(evals.filter((item) => item !== e));
   const withTask = weightedMean(evals);
   return without == null || withTask == null ? null : withTask - without;
 }
 
 /** Open the detail screen for a (live or demo) course object. */
-export async function openCourseDetail(container, course) {
-  activeSeg = "evals";
+export async function openCourseDetail(container, course, signal) {
+  let activeSeg = "evals";
   container.innerHTML = "";
 
-  const evals = (Array.isArray(course.evaluations) ? course.evaluations : []).filter(
+  const rows = (Array.isArray(course.evaluations) ? course.evaluations : []).filter(
     (e) => Number.isFinite(e?.percent)
   );
+  const summary = categorySummary(rows);
+  const evals = summary ? rows.map((row) => ({
+    ...row, summary: true, weight: row.courseWeight ?? row.weight, percent: realMark(row.percent),
+  })) : rows;
   const mark = displayMark(course);
   const kind = markKind(course);
   const markLabel = markSource(course, kind) || "No mark yet";
@@ -134,9 +138,8 @@ export async function openCourseDetail(container, course) {
   track.appendChild(gaugePage);
 
   const labels = ["Mark"];
-  if (evals.length) {
-    // One dot per test: the course mark right after it (weighted like the
-    // course), labelled with that test's own score.
+  if (evals.length && !summary) {
+    // A running task average. Category summaries have no time axis.
     const rows = evals.map((e, i) => {
       const sofar = evals.slice(0, i + 1);
       const value = weightedMean(sofar) ?? sofar.reduce((a, x) => a + x.percent, 0) / sofar.length;
@@ -195,14 +198,21 @@ export async function openCourseDetail(container, course) {
       <button type="button" role="tab" data-seg="breakdown"><svg class="seg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9Z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15Z"/></svg>Breakdown</button>
     </div>
   `);
-  const content = el(`<div id="seg-content" class="g-list"></div>`);
+  const content = el(`<div id="seg-content" class="g-list" role="tabpanel" tabindex="0"></div>`);
   container.appendChild(seg);
   container.appendChild(content);
 
+  const tabs = [...seg.querySelectorAll("button")];
+  for (const tab of tabs) {
+    tab.id = "course-tab-" + tab.dataset.seg;
+    tab.setAttribute("aria-controls", content.id);
+  }
   const moveSegThumb = mountThumb(seg, { inset: 5, radius: "999px" });
   const show = (s) => {
     activeSeg = s;
-    seg.querySelectorAll("button").forEach((b) => {
+    content.setAttribute("aria-labelledby", "course-tab-" + s);
+    tabs.forEach((b) => {
+      b.tabIndex = b.dataset.seg === s ? 0 : -1;
       b.classList.toggle("active", b.dataset.seg === s);
       b.setAttribute("aria-selected", String(b.dataset.seg === s));
     });
@@ -230,8 +240,18 @@ export async function openCourseDetail(container, course) {
     content.style.transform = "";
     content.style.opacity = "";
   });
-  window.addEventListener("resize", () => moveSegThumb(seg.querySelector("button.active")));
-  seg.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => show(b.dataset.seg)));
+  window.addEventListener("resize", () => moveSegThumb(seg.querySelector("button.active")), { signal });
+  tabs.forEach((b) => b.addEventListener("click", () => show(b.dataset.seg)));
+  seg.addEventListener("keydown", (event) => {
+    const index = tabs.indexOf(event.target);
+    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
+      Home: 0, End: tabs.length - 1 }[event.key];
+    if (!Number.isInteger(next)) return;
+    event.preventDefault();
+    tabs[next].focus();
+    show(tabs[next].dataset.seg);
+  });
   show(activeSeg);
   requestAnimationFrame(() => moveSegThumb(seg.querySelector("button.active")));
 
@@ -273,7 +293,7 @@ function buildEvals(evals, kind, course) {
     return frag;
   }
   if (course?.evaluationsSaved && !course.evaluationsPending) {
-    frag.appendChild(el(`<p class="g-empty-note">These assignments are from your last saved copy.</p>`));
+    frag.appendChild(el(`<p class="g-empty-note">This report is from your last saved copy.</p>`));
   }
   if (!evals.length) {
     frag.appendChild(
@@ -290,7 +310,9 @@ function buildEvals(evals, kind, course) {
     return frag;
   }
   // What "Weight" means, once, above the list.
-  if (evals.some((e) => e.weight != null)) {
+  if (categorySummary(evals)) {
+    frag.appendChild(el(`<p class="g-weight-note">TeachAssist provided category totals only. An unposted 0% category is excluded from estimates.</p>`));
+  } else if (evals.some((e) => e.weight != null)) {
     frag.appendChild(el(`<p class="g-weight-note">Weights come from TeachAssist and compare tasks with each other: a weight of 10 counts twice as much as a weight of 5. They aren't percentages of your final mark.</p>`));
   }
   evals.forEach((e, i) => {
@@ -345,7 +367,7 @@ function openEvaluation(e, evals, course) {
   const impact = evaluationImpact(e, evals);
   const strands = Array.isArray(e.strands) && e.strands.length ? e.strands : [{ category: e.category || e.name, percent: e.percent, weight: e.weight, mark: e.mark, outOf: e.outOf, level: e.level }];
   const s = subjectStyle(course?.code);
-  const caption = ["Overall", rawMark(e), fmtDate(e.date)].filter(Boolean).map(escapeHtml).join(" · ");
+  const caption = [e.summary ? "Category summary" : "Overall", rawMark(e), fmtDate(e.date)].filter(Boolean).map(escapeHtml).join(" · ");
   const body = el(`
     <div class="ev" style="--tint:${s.tint};--b-from:${s.from};--b-to:${s.to}">
       <div class="ev-head">
@@ -437,14 +459,16 @@ function buildBreakdown(evals, course) {
     frag.appendChild(el(`<div class="card empty-inline" role="status"><b>No breakdown yet</b>The category breakdown appears once TeachAssist lists individual assessments for this course.</div>`));
     return frag;
   }
-  if (evals.every((e) => !e.percent)) {
-    frag.appendChild(el(`<p class="g-empty-note">Your teacher hasn't posted assignment marks yet, so percentages are 0%. The weightings below are from TeachAssist.</p>`));
-  }
   const s = subjectStyle(course?.code);
-  const tiles = strandBreakdown(evals).map((x, i) =>
+  const summary = categorySummary(evals);
+  const tiles = summary ? evals.map((e, i) =>
+    strandTile(e.name, e.weight, "Category", e.percent, i, false),
+  ) : strandBreakdown(evals).map((x, i) =>
     strandTile(x.name, Math.round(x.weight * 10) / 10, `${x.count} ${x.count === 1 ? "entry" : "entries"}`, x.average, i, false),
   );
-  frag.appendChild(el(`<p class="g-weight-note">Each category's mark is the weighted average of its marked tasks, and its weight is the total weight of those tasks. Tasks without a mark yet don't count.</p>`));
+  if (summary) {
+    frag.appendChild(el(`<p class="g-weight-note">These are category totals from TeachAssist. We use each category’s share of the course when available. A 0% here is treated as unposted.</p>`));
+  } else frag.appendChild(el(`<p class="g-weight-note">Each category's mark is the weighted average of its marked tasks, and its weight is the total weight of those tasks. Tasks without a mark yet don't count.</p>`));
   frag.appendChild(el(`<div class="ev ev-breakdown" style="--tint:${s.tint};--b-from:${s.from};--b-to:${s.to}"><div class="ev-strands">${tiles.join("")}</div></div>`));
   return frag;
 }

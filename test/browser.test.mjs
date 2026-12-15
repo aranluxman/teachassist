@@ -37,7 +37,10 @@ async function serve(t) {
         if (api.offline) { res.statusCode = 503; return res.end("{}"); }
         res.setHeader("X-TeachAssist-Cred", "test-only");
         res.setHeader("X-TeachAssist-Session", "test-session");
-        return res.end(JSON.stringify([{ code: "MTH1W1-02", name: "Math", currentMark: 86, evaluations: [] }]));
+        return res.end(JSON.stringify([{ code: "MTH1W1-02", name: "Math", currentMark: 86, evaluations: [
+          { name: "Knowledge", category: "Knowledge", summary: true, weight: 100, courseWeight: 70, percent: 90 },
+          { name: "Final/Culminating", category: "Final", summary: true, weight: 30, courseWeight: 30, percent: 0 },
+        ] }]));
       }
       return res.end("{}");
     }
@@ -192,6 +195,15 @@ for (const [binary, options] of browsers) {
       await find("#screen-detail:not(.hidden) [data-back]");
       await fits("Course detail");
       assert.equal(await execute("return location.hash"), "#course/MTH1W1-02");
+      assert.equal(await execute("return !!document.querySelector('#screen-detail [aria-label=\"Grade progression\"]')"), false);
+      await execute("document.querySelector('#screen-detail [role=tab][aria-selected=true]').focus()");
+      await key("\uE014"); // Right arrow
+      await find("#seg-content .ev-breakdown");
+      assert.equal(await execute("return document.activeElement.dataset.seg"), "breakdown");
+      const breakdown = await execute("return document.querySelector('#seg-content .ev-breakdown').innerText");
+      assert.match(breakdown, /Weight: 70/);
+      assert.match(breakdown, /No Mark/i);
+      await fits("Category breakdown");
       await click("#screen-detail [data-back]");
       await find("#screen-courses:not(.hidden) .course-card");
       await click('#tabbar [data-tab="guidance"]');
@@ -209,6 +221,7 @@ for (const [binary, options] of browsers) {
       await click("#ai-share-input");
       await ask("With marks");
       assert.equal(api.chats[1].marks[0].mark, 86);
+      assert.deepEqual(api.chats[1].marks[0].items, []);
       await click("#ai-share-input");
       await ask("Without marks");
       assert.equal("marks" in api.chats[2], false);

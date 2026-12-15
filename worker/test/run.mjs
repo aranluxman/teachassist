@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import worker from "../src/index.js";
+import { estimatedMark } from "../../frontend/js/ta-client.js";
 
 // ---- Friendly routing diagnostics ------------------------------------------
 {
@@ -172,6 +173,8 @@ assert.strictEqual(evals.length, 6, "should parse 6 category rows");
 
 const ku = evals.find((e) => e.category === "Knowledge/Understanding");
 assert.strictEqual(ku.weight, 20, "KU weighting 20");
+assert.strictEqual(ku.courseWeight, 14);
+assert.equal(ku.summary, true);
 assert.strictEqual(ku.percent, 85, "KU achievement 85 (last % in the row)");
 assert.strictEqual(ku.name, "Knowledge/Understanding", "name from first cell");
 
@@ -187,6 +190,15 @@ assert.ok(
   !evals.some((e) => /term|course/i.test(e.name)),
   "Term/Course mark rows are not treated as categories"
 );
+
+assert.equal(estimatedMark({ evaluations: evals }), 87.7, "unposted final is excluded");
+const categories = await post("/evals", `<table>
+  <tr bgcolor="#ffffaa"><td>Knowledge</td><td>100%</td><td>70%</td><td><b>90%</b></td></tr>
+  <tr bgcolor="#cccccc"><td colspan="2">Final/Culminating</td><td>30%</td><td>60%</td></tr>
+  <tr bgcolor="#ffd490"><td>Application</td><td>50%</td><td>35%</td><td>&nbsp;</td></tr>
+</table>`);
+assert.equal(categories.length, 2, "a blank achievement is not a 35% mark");
+assert.equal(estimatedMark({ evaluations: categories }), 81, "use shares of the entire course");
 
 await mf.dispose();
 console.log("\n✅ All parser assertions passed.");

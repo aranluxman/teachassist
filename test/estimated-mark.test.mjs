@@ -78,3 +78,15 @@ test("a category report respects relative weights and ignores an unposted final"
     { name: "Test", category: "Thinking", percent: 90, weight: 2 },
   ] }), 60, "actual assignment zeros still count");
 });
+
+test("a posted final uses course shares and a saved unposted final stays out", () => {
+  const term = { name: "Knowledge", category: "Knowledge", weight: 100, percent: 90 };
+  const final = { name: "Final/Culminating", category: "Final", weight: 30, percent: 0 };
+  assert.equal(displayMark({ evaluations: [term, final] }), 90);
+  const evaluations = [
+    { ...term, name: "Knowledge and understanding", summary: true, courseWeight: 70 },
+    { ...final, summary: true, courseWeight: 30, percent: 60 },
+  ];
+  assert.equal(displayMark({ evaluations }), 81);
+  assert.equal(displayMark({ evaluations, currentMark: 85 }), 85);
+});
