@@ -9,7 +9,7 @@
 // ============================================================================
 
 import { achievementLevel, courseLabel, courseTitle, el, escapeHtml, fmtPercent, openSheet, skeletonCards, trendChartEl } from "./courses.js";
-import { GLYPHS, arcGauge, glassButton, pageHeader, pager, pct } from "./ui-kit.js";
+import { GLYPHS, arcGauge, glassButton, keyboardTabs, pageHeader, pager, pct } from "./ui-kit.js";
 import { fmtDay, fullCode, letterBadge, scheduleOf, shadeColors, subjectBadge, subjectStyle } from "./subjects.js";
 import { courseMeta, roomLabel } from "./course-names.js";
 import { teacherFor, editTeacher } from "./teachers.js";
@@ -202,7 +202,7 @@ export async function openCourseDetail(container, course, signal) {
   container.appendChild(seg);
   container.appendChild(content);
 
-  const tabs = [...seg.querySelectorAll("button")];
+  const tabs = keyboardTabs(seg);
   for (const tab of tabs) {
     tab.id = "course-tab-" + tab.dataset.seg;
     tab.setAttribute("aria-controls", content.id);
@@ -242,16 +242,6 @@ export async function openCourseDetail(container, course, signal) {
   });
   window.addEventListener("resize", () => moveSegThumb(seg.querySelector("button.active")), { signal });
   tabs.forEach((b) => b.addEventListener("click", () => show(b.dataset.seg)));
-  seg.addEventListener("keydown", (event) => {
-    const index = tabs.indexOf(event.target);
-    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
-    const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
-      Home: 0, End: tabs.length - 1 }[event.key];
-    if (!Number.isInteger(next)) return;
-    event.preventDefault();
-    tabs[next].focus();
-    show(tabs[next].dataset.seg);
-  });
   show(activeSeg);
   requestAnimationFrame(() => moveSegThumb(seg.querySelector("button.active")));
 

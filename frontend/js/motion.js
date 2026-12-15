@@ -153,8 +153,8 @@ export function rememberValue(key, value) {
  */
 export function animateGauge(root, to, options = {}) {
   if (!root) return;
-  const svg = root.matches?.("svg") ? root : root.querySelector("svg");
-  if (!svg) return;
+  const svg = root.matches?.("svg") ? root : root.querySelector("svg.g-gauge");
+  if (!svg || marksHidden()) return;
   const arc = svg.querySelector(".gauge-arc");
   const num = svg.querySelector(".gauge-num");
   const { from = 0, duration = 1200 } = options;
@@ -173,7 +173,7 @@ export function animateGauge(root, to, options = {}) {
   const offsetFor = (pct) => len - (clamp(pct) / 100) * len;
 
   arc.style.strokeDasharray = `${len} ${len + 4}`;
-  if (!motionEnabled() || marksHidden()) {
+  if (!motionEnabled()) {
     arc.style.strokeDashoffset = String(offsetFor(value));
     return;
   }

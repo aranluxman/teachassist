@@ -240,6 +240,7 @@ html[data-mode] .cal-cell {
 }
 html[data-mode] .cal-cell:first-child { border-left: 0; }
 html[data-mode] .cal-cell:hover { background: var(--glass); }
+html[data-mode] .cal-cell:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
 html[data-mode] .cal-cell.is-outside .cal-num { opacity: 0.4; }
 html[data-mode] .cal-cell.is-today { background: color-mix(in srgb, #16a34a 9%, transparent); }
 html[data-mode] .cal-num {

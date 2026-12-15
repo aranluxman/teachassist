@@ -196,7 +196,7 @@ for (const [binary, options] of browsers) {
       await fits("Course detail");
       assert.equal(await execute("return location.hash"), "#course/MTH1W1-02");
       assert.equal(await execute("return !!document.querySelector('#screen-detail [aria-label=\"Grade progression\"]')"), false);
-      await execute("document.querySelector('#screen-detail [role=tab][aria-selected=true]').focus()");
+      await execute("document.querySelector('#screen-detail button[data-seg=evals][aria-selected=true]').focus()");
       await key("\uE014"); // Right arrow
       await find("#seg-content .ev-breakdown");
       assert.equal(await execute("return document.activeElement.dataset.seg"), "breakdown");
@@ -248,6 +248,8 @@ for (const [binary, options] of browsers) {
       await fits("Courses");
       await click("[data-privacy]");
       await find(".course-card .g-masked");
+      assert.equal(await execute("return !!document.querySelector('#screen-courses .gauge-arc')"), false);
+      assert.equal(await execute("return document.querySelector('#screen-courses .g-gauge').getAttribute('aria-label')"), "Mark hidden");
       await click('#tabbar [data-tab="guidance"]');
       await find(".gh-hub");
       const sections = await execute("return document.querySelectorAll('#screen-guidance details.disclosure').length");
@@ -259,6 +261,20 @@ for (const [binary, options] of browsers) {
       await click(".gh-cal-btn:not(.gh-ai-btn)");
       await find(".cal-app");
       await fits("Calendar");
+      await execute("document.querySelector('.cal-tabs [aria-selected=true]').focus()");
+      await key("\uE014");
+      await find('.cal-tabs [data-tab=upcoming][aria-selected=true]');
+      await key("\uE012");
+      await find(".cal-grid");
+      const gridDay = () => execute("return document.activeElement.dataset.day");
+      await execute("document.querySelector('.cal-cell[tabindex=\"0\"]').focus()");
+      const originalDay = await gridDay();
+      assert.ok(originalDay);
+      await key("\uE014");
+      assert.notEqual(await gridDay(), originalDay);
+      await key("\uE012");
+      assert.equal(await gridDay(), originalDay);
+      assert.equal(await execute("return document.querySelectorAll('.cal-cell[tabindex=\"0\"]').length"), 1);
       assert.equal(await execute("return document.querySelector('.cal-app [data-push]').checked"), false,
         "no device reminders before permission is granted");
       await click(".cal-app [data-add]");

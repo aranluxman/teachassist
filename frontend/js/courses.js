@@ -310,12 +310,11 @@ let loads = 0;
 export async function renderCourses(container, { refresh = false, saved = null } = {}) {
   // Left: schedule + Hide grades. Right: refresh (Settings → Experience →
   // Refresh button) + inbox. The status line gets its own row underneath.
-  const header = (subtitle, dot = false) => {
+  const header = (dot = false) => {
     const withRefresh = preferences().refreshButton;
     const hidden = marksHidden();
     const html = pageHeader({
       title: "TA Dashboard",
-      subtitle,
       left: glassButton("schedule", "Class schedule", "data-schedule") +
         glassButton(hidden ? EYE_OFF : "eye", hidden ? "Show grades" : "Hide grades", `data-privacy aria-pressed="${hidden}"`),
       right: (withRefresh ? glassButton("refresh", "Refresh marks", "data-refresh") : "") +
@@ -327,7 +326,8 @@ export async function renderCourses(container, { refresh = false, saved = null }
   if (statusEl) {
     statusEl.textContent = "Refreshing…";
   } else {
-    container.innerHTML = `${header("Loading your marks…")}<div class="g-list">${skeletonCards(5)}</div>`;
+    const loading = pageHeader({ title: "TA Dashboard", subtitle: '<span role="status">Loading your marks…</span>' });
+    container.innerHTML = `${loading}<div class="g-list" aria-hidden="true">${skeletonCards(5)}</div>`;
   }
 
   let courses = saved?.courses;
@@ -363,14 +363,14 @@ export async function renderCourses(container, { refresh = false, saved = null }
       button?.removeAttribute("aria-busy");
       return false;
     }
-    container.innerHTML = header("Couldn't refresh");
+    container.innerHTML = pageHeader({ title: "TA Dashboard" });
     container.appendChild(
-      el(`<div class="empty centered"><div class="empty-title">Couldn't load your marks</div>${escapeHtml(err.message || "Please try again.")}</div>`),
+      el(`<div class="empty centered" role="alert"><div class="empty-title">Couldn't load your marks</div>${escapeHtml(err.message || "Please try again.")}</div>`),
     );
-    const retry = el(`<button class="btn" style="margin-top:8px">Try again</button>`);
+    const retry = el(`<button type="button" class="btn" style="margin-top:8px">Try again</button>`);
     retry.addEventListener("click", () => renderCourses(container, { refresh: true }));
     container.appendChild(retry);
-    return;
+    return false;
   }
 
   // TeachAssist lists the whole year; show only this semester's courses unless
@@ -387,7 +387,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
   container.innerHTML = "";
 
   // ── Header: schedule · TeachAssist / Updated… (tap to refresh) · updates ──
-  const top = el(header("", changes.length > 0));
+  const top = el(header(changes.length > 0));
   const status = saved ? saved.status : isDemo() ? "Demo data" : dashboardStatus(courses, lastSyncedAt(), showingSavedCopy());
   const sub = top.querySelector(".g-header-title");
   // One refresh control: with the ↻ button on, the status is just a label;
@@ -460,7 +460,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
   // ── Course list ──
   if (!courses.length) {
     container.appendChild(
-      el(`<div class="empty centered"><div class="empty-title">No courses found</div>Your TeachAssist account has no courses listed.</div>`),
+      el(`<div class="empty centered"><div class="empty-title">No courses found</div>${allCourses.length ? 'No courses match the current term. You can show other terms in Settings.' : 'Your TeachAssist account has no courses listed.'}</div>`),
     );
     container.appendChild(footer);
     return;
