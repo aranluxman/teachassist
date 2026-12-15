@@ -94,3 +94,14 @@ try {
   assert.equal((await post({ username: '6000', password: 'correct' }, '192.0.2.2')).status, 200, 'other addresses still sign in');
   console.log('Wrong-password limit: per-student and per-address locks, no upstream calls while locked, others unaffected.');
 } finally { await limited.dispose(); }
+
+const { loginCounters } = await import('../src/login-limit.js');
+const counterEnv = { SESSION_SECRET: 'test-only' };
+const codes = (time, env = counterEnv) => loginCounters(env, '12345678', '192.0.2.1', time);
+assert.deepEqual(await codes(0), await codes(1234), 'same hour uses the same counters');
+assert.notDeepEqual(await codes(0), await codes(3600000), 'codes change each hour');
+assert.notDeepEqual(await codes(0), await codes(0, { SESSION_SECRET: 'separate' }), 'different signing keys separate counters');
+for (const env of [counterEnv, {}]) {
+  const names = (await codes(0, env)).map(([name]) => name);
+  assert.doesNotMatch(names.join(' '), /12345678|192\.0\.2\.1/);
+}

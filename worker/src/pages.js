@@ -5,7 +5,7 @@ import { readJson } from './request-json.js';
 import { handleStore, withSavedMarks, storeConfigured, storeKeyKind, loadRow, readRow, savedCourses } from './store.js';
 import { handleNotes } from './notes.js';
 import { handleChat, chatConfigured } from './chat.js';
-import { loginBlocked, recordLoginFailure } from './login-limit.js';
+import { loginCounters, loginBlocked, recordLoginFailure } from './login-limit.js';
 import { openCredentialBox, revokeLogin, loginRevoked } from './vault.js';
 import { vaultKeys, idKey } from './keys.js';
 import { subjectFor } from './session.js';
@@ -53,7 +53,9 @@ async function savedMarks(request, env) {
   const username = studentNumberIn(body);
   if (!username || typeof body.cred !== 'string') return json({ error: 'Sign in again.' }, 400);
   const opened = await openCredentialBox(vaultKeys(env), username, body.cred);
-  if (!opened || await loginRevoked(env.CHAT_LIMITS, opened.loginId)) {
+  const revoked = opened ? await loginRevoked(env.CHAT_LIMITS, opened.loginId).catch(() => null) : true;
+  if (revoked === null) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
+  if (revoked) {
     return json({ error: 'Please sign in again.', code: 'TA_CRED_EXPIRED' }, 401);
   }
   if (!storeConfigured(env)) return json({ courses: [], savedAt: null });
@@ -117,7 +119,10 @@ export default {
     const signInBody = await peekJson(request);
     const student = passwordSignIn(signInBody);
     const address = request.headers.get('CF-Connecting-IP') || '';
-    if (student && await loginBlocked(env.CHAT_LIMITS, student, address)) {
+    const counters = student ? await loginCounters(env, student, address) : [];
+    const blocked = await loginBlocked(env.CHAT_LIMITS, counters).catch(() => null);
+    if (blocked === null) return json({ error: "Sign-in checks are unavailable. Try again shortly." }, 503);
+    if (blocked) {
       return json({ error: 'Too many wrong passwords. For your account\'s safety, wait an hour, then try again.', code: 'TA_TOO_MANY_ATTEMPTS' }, 429);
     }
 
@@ -147,7 +152,7 @@ export default {
     }
     result.headers.set('Cache-Control', 'no-store');
     if (student && result.status === 401) {
-      const counted = recordLoginFailure(env.CHAT_LIMITS, student, address).catch(() => {});
+      const counted = recordLoginFailure(env.CHAT_LIMITS, counters).catch(() => {});
       if (ctx?.waitUntil) ctx.waitUntil(counted); else await counted;
     }
     // Keep each student's last recorded marks in Supabase and fall back to them

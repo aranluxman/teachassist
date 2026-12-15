@@ -608,7 +608,9 @@ var index_default = {
           creds = { username, password: b.password };
         } else if (typeof b.cred === "string" && b.cred) {
           const opened = await openCredentialBox(vaultKeys(env), username, b.cred);
-          if (!opened || await loginRevoked(env.REVOCATIONS, opened.loginId)) {
+          const revoked = opened ? await loginRevoked(env.REVOCATIONS, opened.loginId).catch(() => null) : true;
+          if (revoked === null) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
+          if (revoked) {
             return json({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
           }
           creds = { username, password: opened.password, signedInAt: opened.signedInAt, loginId: opened.loginId };
@@ -1431,7 +1433,7 @@ function cleanItems(items) {
   return items.slice(-MAX_ITEMS).flatMap((i) => {
     const name = short(i?.name, 80);
     if (!name) return [];
-    const weight = Number(i?.weight);
+    const weight = i?.weight;
     return [{
       name,
       category: short(i?.category, 30),
@@ -1471,17 +1473,21 @@ function cleanChat(body) {
   const raw = Array.isArray(body?.messages) ? body.messages.slice(-MAX_MESSAGES) : null;
   if (!raw?.length) return null;
   const messages = [];
-  for (const m of raw) {
+  for (const [index, m] of raw.entries()) {
     if (!m || m.role !== "user" && m.role !== "assistant" || typeof m.text !== "string") return null;
     const text2 = m.text.trim().slice(0, MAX_TEXT);
-    const images = m.role === "user" ? cleanImages(m.images) : [];
+    const latest = index === raw.length - 1;
+    const images = latest && m.role === "user" ? cleanImages(m.images) : [];
+    if (latest && !text2 && !images.length) return null;
     if (text2 || images.length) messages.push({ role: m.role, text: text2, ...images.length ? { images } : {} });
   }
   const last = messages.at(-1);
   if (!last || last.role !== "user" || !last.text && !last.images?.length) return null;
-  const marks = Array.isArray(body.marks) ? body.marks.slice(0, 12).flatMap((c) => {
-    const name = typeof c?.name === "string" ? c.name.trim().slice(0, 60) : "";
-    return name ? [{ name, mark: pctOrNull(c?.mark), items: cleanItems(c?.items) }] : [];
+  const marks = Array.isArray(body.marks) ? body.marks.slice(0, 12).flatMap((c, i) => {
+    const label = short(c?.name, 60);
+    if (!label) return [];
+    const name = /^[A-Z]{3}\d[A-Z0-9]{1,2}$/.test(label) ? label : `Course ${i + 1}`;
+    return [{ name, mark: pctOrNull(c?.mark), items: cleanItems(c?.items) }];
   }) : [];
   return { messages, marks };
 }
@@ -1560,7 +1566,8 @@ async function chat(request, env) {
   const chat2 = cleanChat(body);
   if (!chat2) return json4({ error: "Type a question first." }, 400);
   if (isCrisis(chat2.messages.at(-1).text)) return json4({ reply: CRISIS_REPLY, crisis: true });
-  const remaining = await useOne(env, session.subject);
+  const remaining = await useOne(env, session.subject).catch(() => -1);
+  if (remaining === -1) return json4({ error: "The assistant is temporarily unavailable. Try again shortly." }, 503);
   if (remaining == null) return json4({ error: `You've used all ${DAILY_LIMIT} questions for today. They reset at midnight.`, remaining: 0 }, 429);
   const models = modelsFor(env);
   const payload = JSON.stringify(geminiRequest(chat2));
@@ -1595,23 +1602,30 @@ var MAX_FAILS_PER_ADDRESS = 100;
 var HOUR = 36e5;
 var memory2 = /* @__PURE__ */ new Map();
 var hex2 = (bytes) => Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("");
-async function keys(username, address, now) {
+async function loginCounters(env, username, address, now = Date.now()) {
   const bucket = Math.floor(now / HOUR);
-  const id = hex2(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`login:${username}`))).slice(0, 24);
+  const secret = env.SESSION_SECRET || env.VAULT_SECRET || env.API_KEY;
+  const fingerprint = async (value) => {
+    const input = `login:${bucket}:${value}`;
+    if (secret) return subjectFor(secret, input);
+    return hex2(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input))).slice(0, 24);
+  };
+  const id = await fingerprint(`student:${username}`);
+  const network = address ? await fingerprint(`network:${address}`) : "";
   return [
     [`login:s:${bucket}:${id}`, MAX_FAILS_PER_STUDENT],
-    ...address ? [[`login:a:${bucket}:${address}`, MAX_FAILS_PER_ADDRESS]] : []
+    ...network ? [[`login:a:${bucket}:${network}`, MAX_FAILS_PER_ADDRESS]] : []
   ];
 }
 async function read(kv, key2) {
   return kv ? Number(await kv.get(key2)) || 0 : memory2.get(key2) || 0;
 }
-async function loginBlocked(kv, username, address, now = Date.now()) {
-  for (const [key2, max] of await keys(username, address, now)) if (await read(kv, key2) >= max) return true;
+async function loginBlocked(kv, counters) {
+  for (const [key2, max] of counters) if (await read(kv, key2) >= max) return true;
   return false;
 }
-async function recordLoginFailure(kv, username, address, now = Date.now()) {
-  for (const [key2] of await keys(username, address, now)) {
+async function recordLoginFailure(kv, counters) {
+  for (const [key2] of counters) {
     const next = await read(kv, key2) + 1;
     if (kv) await kv.put(key2, String(next), { expirationTtl: 7200 });
     else {
@@ -1651,7 +1665,9 @@ async function savedMarks(request, env) {
   const username = studentNumberIn(body);
   if (!username || typeof body.cred !== "string") return json5({ error: "Sign in again." }, 400);
   const opened = await openCredentialBox(vaultKeys(env), username, body.cred);
-  if (!opened || await loginRevoked(env.CHAT_LIMITS, opened.loginId)) {
+  const revoked = opened ? await loginRevoked(env.CHAT_LIMITS, opened.loginId).catch(() => null) : true;
+  if (revoked === null) return json5({ error: "Session checks are unavailable. Try again shortly." }, 503);
+  if (revoked) {
     return json5({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
   }
   if (!storeConfigured(env)) return json5({ courses: [], savedAt: null });
@@ -1703,7 +1719,10 @@ var pages_default = {
     const signInBody = await peekJson(request);
     const student = passwordSignIn(signInBody);
     const address = request.headers.get("CF-Connecting-IP") || "";
-    if (student && await loginBlocked(env.CHAT_LIMITS, student, address)) {
+    const counters = student ? await loginCounters(env, student, address) : [];
+    const blocked = await loginBlocked(env.CHAT_LIMITS, counters).catch(() => null);
+    if (blocked === null) return json5({ error: "Sign-in checks are unavailable. Try again shortly." }, 503);
+    if (blocked) {
       return json5({ error: "Too many wrong passwords. For your account's safety, wait an hour, then try again.", code: "TA_TOO_MANY_ATTEMPTS" }, 429);
     }
     const headers = new Headers(request.headers);
@@ -1725,7 +1744,7 @@ var pages_default = {
     }
     result.headers.set("Cache-Control", "no-store");
     if (student && result.status === 401) {
-      const counted = recordLoginFailure(env.CHAT_LIMITS, student, address).catch(() => {
+      const counted = recordLoginFailure(env.CHAT_LIMITS, counters).catch(() => {
       });
       if (ctx?.waitUntil) ctx.waitUntil(counted);
       else await counted;

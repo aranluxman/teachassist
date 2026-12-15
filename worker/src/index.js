@@ -204,7 +204,9 @@ export default {
           // phone never has to keep the password itself.
           const opened = await openCredentialBox(vaultKeys(env), username, b.cred);
           // A login that was signed out (see /api/signout) can't be reused.
-          if (!opened || await loginRevoked(env.REVOCATIONS, opened.loginId)) {
+          const revoked = opened ? await loginRevoked(env.REVOCATIONS, opened.loginId).catch(() => null) : true;
+          if (revoked === null) return json({ error: "Session checks are unavailable. Try again shortly." }, 503);
+          if (revoked) {
             return json({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
           }
           creds = { username, password: opened.password, signedInAt: opened.signedInAt, loginId: opened.loginId };

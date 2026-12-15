@@ -39,7 +39,7 @@
     <li>On a <b>shared computer</b>, choosing the shared option keeps the login and personal tools in this tab. Browser session restore may reopen a tab, so sign out when finished. The shared option still allows cloud backup.</li>
     <li><b>Test and quiz photos:</b> you can attach photos of marked papers to an evaluation so you can review them later. Your photos stay in this browser. They are excluded from cloud backup and AI processing. In shared-computer mode, photos are only available while the current app page is open.</li>
     <li>Cloud backup includes last-known marks, assessments, dreams, goals, class notes and notebooks, calendar events and the optional name saved with your goals. The server uses a one-way code derived from your student number to find the backup. Course details and text you enter can identify you. Treat this information as personal.</li>
-    <li><b>Security records:</b> to stop people guessing passwords, our server counts wrong passwords for each student number (stored only as a one-way code) and each network (IP) address. These counts are deleted automatically after 2 hours. When you sign out, we keep a random ID of that login for up to 181 days so it can't be reused; it contains nothing about you.</li>
+    <li>To limit failed sign-ins, the server counts attempts using one-way codes for your student number and network address. The codes change hourly. Cloudflare KV counters expire after two hours. When sign-out reaches our server, it can retain a random login ID for up to 181 days to prevent reuse of that login.</li>
     <li>The app stores a short-lived session token in the browser tab to access backup and assistant services. It expires after one hour.</li>
   </ul>
 
