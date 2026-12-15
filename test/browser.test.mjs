@@ -126,8 +126,12 @@ for (const [binary, options] of [
     const checkLabels = async (screen) => {
       // Smoke check the rendered controls. This does not replace a screen reader review.
       const controls = await execute(`
-        const usable = el => el.getClientRects().length && !el.closest("[inert], [aria-hidden=true]") && getComputedStyle(el).visibility === "visible";
-        return [...document.querySelectorAll("button,a[href],input,select,textarea,[contenteditable=true],img:not([alt])")]
+        // Closed details can report layout rectangles for links even when the
+        // browser correctly excludes their contents from the accessibility tree.
+        const usable = el => el.getClientRects().length && !el.closest("[inert], [aria-hidden=true]")
+          && (el.matches("summary") || !el.closest("details:not([open])"))
+          && getComputedStyle(el).visibility === "visible";
+        return [...document.querySelectorAll("button,summary,a[href],input,select,textarea,[contenteditable=true],img:not([alt])")]
           .filter(usable).map(el => ({
             element: el, image: el.localName === "img",
             id: el.localName + "#" + el.id + "." + el.className + " " + Object.keys(el.dataset).join(" ")
@@ -145,7 +149,10 @@ for (const [binary, options] of [
     try {
       await visit(url);
       await find("#auth-submit:enabled");
+      await click(".how-signin > summary");
+      await find(".how-signin[open] a");
       await fits("Sign in");
+      await click(".how-signin > summary");
       await click("#auth-submit");
       await find('#student[aria-invalid="true"]');
       await type("#student", "1000");
@@ -226,7 +233,12 @@ for (const [binary, options] of [
       await find(".course-card .g-masked");
       await click('#tabbar [data-tab="guidance"]');
       await find(".gh-hub");
+      const sections = await execute("return document.querySelectorAll('#screen-guidance details.disclosure').length");
+      assert.ok(sections > 0);
+      for (let i = 0; i < sections; i++) await click("#screen-guidance details.disclosure:not([open]) > summary");
+      assert.ok(await execute("return document.querySelectorAll('#screen-guidance details[open] .link-row').length > 0"));
       await fits("Guidance");
+      for (let i = 0; i < sections; i++) await click("#screen-guidance details.disclosure[open] > summary");
       await click(".gh-cal-btn:not(.gh-ai-btn)");
       await find(".cal-app");
       await fits("Calendar");
