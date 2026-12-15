@@ -36,6 +36,9 @@ export function courseTerm(course) {
   const start = Date.UTC(+m[1], +m[2] - 1, +m[3]);
   const end = Date.UTC(+m[4], +m[5] - 1, +m[6]);
   if (!isFinite(start) || !isFinite(end) || end < start) return null;
+  // Date.UTC normalizes invalid input such as February 30 into a new month.
+  if (new Date(start).toISOString().slice(0, 10) !== m[0].slice(0, 10) ||
+      new Date(end).toISOString().slice(0, 10) !== m[0].slice(-10)) return null;
   return { start, end };
 }
 

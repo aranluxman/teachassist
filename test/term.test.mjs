@@ -75,3 +75,9 @@ test("the bundled demo snapshot is unaffected", () => {
   const { current } = splitByTerm(DEMO_COURSES, OCT);
   assert.equal(current.length, DEMO_COURSES.length);
 });
+
+test("malformed report dates cannot move a course into another month", () => {
+  assert.equal(courseTerm({ dates: "2026-02-29 ~ 2026-06-30" }), null);
+  assert.equal(courseTerm({ dates: "2026-09-08 ~ 2027-02-30" }), null);
+  assert.ok(courseTerm({ dates: "2028-02-29 ~ 2028-06-30" }));
+});
