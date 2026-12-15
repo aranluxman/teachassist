@@ -7,11 +7,13 @@ import { readStudentData, writeStudentData } from './student-store.js';
  */
 export const realMark = (n) => (Number.isFinite(n) && n > 0 ? n : null);
 
-/** Older snapshots may hold a 0%: drop it and recompute that day's average. */
+/** Keep explicit zero estimates. Older untyped zeroes were course placeholders. */
 function withoutZeroMarks(s) {
   const marks = Object.values(s.marks);
   if (!marks.includes(0) && s.overall !== 0) return s;
-  const clean = Object.fromEntries(Object.entries(s.marks).map(([code, m]) => [code, realMark(m)]));
+  const clean = Object.fromEntries(Object.entries(s.marks).map(([code, m]) => [
+    code, m === 0 && s.kinds?.[code] === "estimate" ? 0 : realMark(m),
+  ]));
   const real = Object.values(clean).filter((m) => m != null);
   return { ...s, marks: clean, overall: real.length ? real.reduce((a, b) => a + b, 0) / real.length : null };
 }

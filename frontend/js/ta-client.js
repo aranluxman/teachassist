@@ -226,7 +226,8 @@ export function enterDemo() {
 /**
  * The mark to show for a course: the current mark (live, or the last saved
  * one), else an estimate from posted assignments, else the midterm, else null.
- * A 0% is a teacher's placeholder, not a mark, so it counts as no mark.
+ * A bare course-level 0% is a placeholder. An explicit scored 0 out of
+ * a positive possible score can still yield a real assignment estimate.
  */
 export function displayMark(c) {
   const kind = markKind(c);
@@ -284,10 +285,16 @@ export function estimatedMark(c) {
 /** "current" / "estimate" / "midterm" / "" — which value displayMark returned. */
 export function markKind(c) {
   if (realMark(c?.currentMark) != null) return "current";
-  if (hasAssignments(c) && realMark(estimatedMark(c)) != null) return "estimate";
+  const estimate = estimatedMark(c);
+  if (hasAssignments(c)) {
+    if (realMark(estimate) != null) return "estimate";
+    const scoredZero = estimate === 0 && c.evaluations.some((e) =>
+      Array.isArray(e?.strands) && e.strands.some((s) =>
+        s?.percent === 0 && s.mark === 0 && Number.isFinite(s.outOf) && s.outOf > 0));
+    if (scoredZero) return "estimate";
+  }
   if (realMark(c?.midterm) != null) return "midterm";
-  if (realMark(estimatedMark(c)) != null) return "estimate";
-  return "";
+  return realMark(estimate) != null ? "estimate" : "";
 }
 /** Name the number shown, even when a backup contains only an estimate. */
 export function savedMark(course, kind = markKind(course)) {

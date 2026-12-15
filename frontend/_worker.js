@@ -1191,7 +1191,7 @@ function withoutZeroMarks(c) {
   for (const k of ["currentMark", "midterm"]) if (out[k] != null && !realMark2(out[k])) out[k] = null;
   return out;
 }
-var hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+var hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && (e.percent > 0 || e.percent === 0 && Array.isArray(e.strands) && e.strands.some((s) => s?.percent === 0 && s.mark === 0 && Number.isFinite(s.outOf) && s.outOf > 0)));
 var hasData = (c) => hasMark(c) || hasWork(c);
 function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];

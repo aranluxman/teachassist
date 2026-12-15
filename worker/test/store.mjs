@@ -137,6 +137,9 @@ assert.equal(cleanGoals([{ title: 'Pass French', type: 'weird', date: 'nope' }])
   const science = { code: 'SNC2D1', currentMark: 94.7, evaluations: [{ name: 'Test 1', percent: 95 }] };
   assert.equal(hasData(french), true, 'posted assessments are worth keeping');
   assert.equal(hasData({ code: 'X', currentMark: null, evaluations: [{ percent: 0 }] }), false, 'all-0% assessments are not posted marks');
+  const zero = { code: 'MAT', evaluations: [{ name: 'Task', percent: 0, strands: [{ mark: 0, outOf: 10, percent: 0 }] }] };
+  assert.equal(hasData(zero), true, 'an explicit 0/10 is a scored assessment');
+  assert.equal(mergeMarks([], [zero]).courses[0].evaluations[0].percent, 0);
   const saved = [science, french];
   const empty = mergeMarks([], saved);
   assert.deepEqual(empty.courses.map((c) => c.code), ['SNC2D1', 'FIF2DF'], 'TeachAssist sending nothing keeps both courses');

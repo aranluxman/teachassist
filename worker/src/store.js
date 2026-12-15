@@ -108,7 +108,10 @@ export function withoutZeroMarks(c) {
  * Worth keeping: a real mark, or posted assessments (TeachAssist can list
  * marked work while hiding the course mark, and the app estimates it).
  */
-const hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && e.percent > 0);
+const hasWork = (c) => Array.isArray(c?.evaluations) && c.evaluations.some((e) => Number.isFinite(e?.percent) && (
+  e.percent > 0 || (e.percent === 0 && Array.isArray(e.strands) && e.strands.some((s) =>
+    s?.percent === 0 && s.mark === 0 && Number.isFinite(s.outOf) && s.outOf > 0))
+));
 export const hasData = (c) => hasMark(c) || hasWork(c);
 
 /** Saved courses that still have a real mark or posted assessments, cleaned of old 0% values. */
