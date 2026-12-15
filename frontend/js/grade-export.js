@@ -1,14 +1,15 @@
 // ============================================================================
 // Export Grades — a spreadsheet (CSV) of the student's marks
 // ----------------------------------------------------------------------------
-//   simple   — one row per course: code, name, teacher, current mark, midterm
+//   simple   — one row per course: code, name, teacher, displayed mark, midterm, source
 //   detailed — one row per assessment strand: what it was, its strand mark,
 //              score, weight, date and feedback
 // The file is made on the device; nothing is uploaded.
 // ============================================================================
 
 import { courseTitle, courseLabel } from "./courses.js";
-import { displayMark } from "./ta-client.js";
+import { displayMark, markSource } from "./ta-client.js";
+import { teacherFor } from "./teachers.js";
 import { realMark } from "./history.js";
 
 const round = (v) => (typeof v === "number" && isFinite(v) ? Math.round(v * 10) / 10 : "");
@@ -45,9 +46,9 @@ export function gradesCsv(courses, kind = "simple") {
     }
     return csv(rows);
   }
-  const rows = [["Course code", "Course", "Teacher", "Current mark (%)", "Midterm (%)"]];
+  const rows = [["Course code", "Course", "Teacher", "Displayed mark (%)", "Midterm (%)", "Mark source"]];
   for (const c of list) {
-    rows.push([courseLabel(c), courseTitle(c), c.teacher || "", round(displayMark(c)), round(realMark(c.midterm))]);
+    rows.push([courseLabel(c), courseTitle(c), teacherFor(c).name, round(displayMark(c)), round(realMark(c.midterm)), markSource(c)]);
   }
   return csv(rows);
 }
@@ -62,7 +63,7 @@ export function exportFileName(kind, date = new Date()) {
  * Drive, AirDrop…), a normal download elsewhere. Resolves to "shared",
  * "downloaded" or "cancelled".
  */
-export async function deliverGrades(courses, kind) {
+export async function deliverGrades(courses, kind, active = () => true) {
   const name = exportFileName(kind);
   // The byte-order mark makes Excel read accents (e.g. Français) correctly.
   const blob = new Blob(["﻿", gradesCsv(courses, kind)], { type: "text/csv;charset=utf-8" });
@@ -79,6 +80,7 @@ export async function deliverGrades(courses, kind) {
       }
     }
   }
+  if (!active()) return "cancelled";
   const url = URL.createObjectURL(blob);
   const link = Object.assign(document.createElement("a"), { href: url, download: name });
   document.body.append(link);

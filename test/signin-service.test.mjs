@@ -145,6 +145,10 @@ test('a quick sign-in is a starting picture: shown at once, never live marks or 
     assert.equal(sent[1].quick, undefined, 'the app then loads everything');
     assert.equal(full.evaluations[0].name, 'Essay');
     assert.equal(hasLiveCourses(), true);
-    assert.equal((await getSavedCourses()).courses[0].evaluationsPending, undefined);
+    const [backup] = (await getSavedCourses()).courses;
+    assert.equal(backup.evaluationsPending, undefined);
+    assert.equal(backup.saved, true);
+    assert.equal(backup.evaluationsSaved, true);
+    assert.equal(full.saved, undefined, 'viewing a backup does not relabel the live object');
   } finally { globalThis.fetch = originalFetch; }
 });

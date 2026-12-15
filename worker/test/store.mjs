@@ -102,6 +102,22 @@ assert.deepEqual(mergeMarks([], old), { courses: old, stale: true }, 'empty Teac
 assert.deepEqual(mergeMarks([{ code: 'MTH1W1-01', currentMark: null, midterm: null }], old).courses[0].currentMark, 91, 'a course with no mark keeps its last mark');
 assert.equal(mergeMarks([{ code: 'MTH1W1-01', currentMark: 88 }], old).stale, false, 'fresh marks are not replaced');
 assert.deepEqual(mergeMarks([], []), { courses: [], stale: false });
+
+{
+  const prior = { code: 'ENG4U-01', name: 'English 2025-09-02 ~ 2026-01-30', currentMark: 88, evaluations: [{ percent: 88 }] };
+  const blank = { code: prior.code, name: 'English 2026-02-02 ~ 2026-06-26', currentMark: null, evaluations: [] };
+  const next = { code: 'MHF4U-01', name: 'Math 2026-02-02 ~ 2026-06-26', currentMark: null };
+  assert.deepEqual(mergeMarks([blank, next], [prior]), { courses: [blank, next], stale: false },
+    'the new timetable survives and a repeated code gets no marks or work from a previous term');
+  const fresh = { ...next, currentMark: 92 };
+  assert.deepEqual(mergeMarks([blank, fresh], [prior]).courses, [blank, fresh]);
+  const same = mergeMarks([{ ...blank, name: 'English 2025-09-02 ~ 2026-01-31' }], [prior]);
+  assert.equal(same.stale, true);
+  assert.equal(same.courses[0].saved, true);
+  assert.equal(same.courses[0].currentMark, 88);
+  assert.equal(same.courses[0].evaluationsSaved, true);
+  assert.equal(mergeMarks([blank], [{ ...prior, name: 'English' }]).courses[0].currentMark, null);
+}
 {
   const merged = mergeMarks([{ code: 'ENG1D1-01', currentMark: 84 }], old);
   const kept = merged.courses.find((c) => c.code === 'MTH1W1-01');

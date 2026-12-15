@@ -33,9 +33,12 @@ import {
   overallAverage,
   displayMark,
   markKind,
+  markSource,
+  savedMark,
   getUpdates,
   getSnapshots,
   snapshotAverage,
+  snapshotTerms,
   lastSyncedAt,
   showingSavedCopy,
   isDemo,
@@ -61,7 +64,7 @@ function relativeUpdated(iso) {
 export function dashboardStatus(courses, at, savedCopy = false) {
   const updated = relativeUpdated(at);
   if (savedCopy) return at ? updated.replace(/^Updated/, "Last saved") : "Last saved marks";
-  const count = courses.filter((c) => c.saved && displayMark(c) != null).length;
+  const count = courses.filter((c) => savedMark(c)).length;
   if (!count) return updated;
   return updated.replace(/^Updated/, "Checked") + ` · ${count} saved mark${count === 1 ? "" : "s"}`;
 }
@@ -377,7 +380,8 @@ export async function renderCourses(container, { refresh = false, saved = null }
   const shownCodes = new Set(courses.map((c) => c.code));
 
   const overall = overallAverage(courses);
-  const updates = getUpdates(shownCodes);
+  const terms = snapshotTerms(courses);
+  const updates = getUpdates(shownCodes, terms);
   const changes = updates.filter((u) => !u.overall && shownCodes.has(u.label));
 
   container.innerHTML = "";
@@ -437,7 +441,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
       ${overall != null && !marksHidden() ? `<p class="g-level private-mark">${achievementLevel(overall)} · ${letterGrade(overall)}</p>` : ""}
     </section>`);
   track.appendChild(gaugePage);
-  track.appendChild(trendPage(courses.map((c) => c.code)));
+  track.appendChild(trendPage(shownCodes, terms));
   container.appendChild(track);
   container.appendChild(pager(track, ["Overall average", "Average over time"]));
   if (overall != null) {
@@ -471,8 +475,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
     const teacher = teacherFor(c).name;
     const kind = markKind(c);
     const source = c.evaluationsPending && big == null ? "Loading…"
-      : big == null ? "" : c.saved || showingSavedCopy() ? "Last saved mark"
-      : kind === "estimate" ? "Estimated" : kind === "midterm" ? "Midterm" : "";
+      : kind === "current" && !c.saved ? "" : markSource(c, kind);
     const row = el(`
       <button type="button" class="g-row course-card" style="--tint:${subjectStyle(c.code || label).from}" aria-label="${escapeHtml(title)}, ${escapeHtml(label)}, ${big == null ? "no mark" : fmtPercent(big)}${source ? `, ${source}` : ""}">
         ${subjectBadge(c.code || label)}
@@ -583,14 +586,14 @@ function greeting() {
 }
 
 /** "Overall Average Over Time": one point per saved snapshot. */
-function trendPage(codes) {
+function trendPage(codes, terms) {
   const page = el(`<section class="g-page g-hero" aria-label="Overall average over time"></section>`);
   const rows = getSnapshots()
     .map((s) => {
       const date = Date.parse(s.date);
       return {
         date,
-        value: snapshotAverage(s, codes),
+        value: snapshotAverage(s, codes, terms),
         label: Number.isFinite(date) ? new Date(date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "",
       };
     })

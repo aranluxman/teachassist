@@ -94,10 +94,17 @@ export function readHistory(source) {
   const rows = readStudentData(`history:${source}`, []);
   return Array.isArray(rows) ? rows.filter(s => s && Number.isFinite(Date.parse(s.date)) && s.marks && typeof s.marks === 'object').slice(-60).map(withoutZeroMarks) : [];
 }
+/** Older snapshots have no term metadata. Ignore those taken before this course began. */
+export function inSnapshotTerm(snapshot, code, start) {
+  if (!Number.isFinite(start)) return true;
+  const recorded = snapshot.terms?.[code];
+  return Number.isFinite(recorded) ? recorded === start : Date.parse(snapshot.date) >= start;
+}
+
 export function snapshotChanges(previous, current) {
   if (!previous) return [];
   return Object.entries(current.marks).flatMap(([code, mark]) => {
-    if (!Object.hasOwn(previous.marks, code)) return [];
+    if (!Object.hasOwn(previous.marks, code) || !inSnapshotTerm(previous, code, current.terms?.[code])) return [];
     const before = previous.marks[code];
     if (Number.isFinite(before) && mark === null) return [{ code, kind: 'unavailable', before, mark }];
     if (Number.isFinite(mark) && (before === null || (Number.isFinite(before) && Math.abs(mark - before) >= 0.05)))

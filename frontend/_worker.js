@@ -1186,12 +1186,15 @@ var hasData = (c) => hasMark(c) || hasWork(c);
 function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];
 }
+function termStart(c) {
+  return /(\d{4}-\d{2}-\d{2})\s*~\s*\d{4}-\d{2}-\d{2}/.exec([c.name, c.term, c.dates, c.code].join(" "))?.[1] || "";
+}
 function mergeMarks(fresh, saved) {
-  const now = Array.isArray(fresh) ? fresh.map(withoutZeroMarks) : [];
+  const now = Array.isArray(fresh) ? fresh.filter(Boolean).map(withoutZeroMarks) : [];
   const old = savedCourses(saved);
-  if (!now.some(hasData)) return old.length ? { courses: old, stale: true } : { courses: now, stale: false };
+  if (!now.length) return { courses: old, stale: !!old.length };
   const courses = now.map((c) => {
-    const before = old.find((o) => o.code === c.code);
+    const before = old.find((o) => c.code && o.code === c.code && termStart(o) === termStart(c));
     if (!before) return c;
     const live = realMark2(c.currentMark);
     if ((c.reportError || c.evaluationsPending || !live) && !hasWork(c) && hasWork(before)) {
@@ -1204,7 +1207,8 @@ function mergeMarks(fresh, saved) {
     return { ...c, midterm, ...hasWork(c) && !c.evaluationsSaved ? {} : { saved: true } };
   });
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
-  return { courses: [...courses, ...gone], stale: false };
+  const stale = !now.some(hasData) && courses.every((c) => c.saved);
+  return { courses: [...courses, ...gone], stale };
 }
 async function withSavedMarks(response, env, ctx, preload = null, quick = false) {
   try {

@@ -116,6 +116,11 @@ export function savedCourses(saved) {
   return Array.isArray(saved) ? saved.map(withoutZeroMarks).filter(hasData) : [];
 }
 
+// Course codes can be reused. Match the start date, even if an end date changes.
+function termStart(c) {
+  return /(\d{4}-\d{2}-\d{2})\s*~\s*\d{4}-\d{2}-\d{2}/.exec([c.name, c.term, c.dates, c.code].join(" "))?.[1] || "";
+}
+
 /**
  * Combine fresh TeachAssist data with the last saved snapshot so a student
  * never loses a mark: a course whose current mark is hidden (blank, a 0%, or
@@ -125,13 +130,12 @@ export function savedCourses(saved) {
  * `stale` says the whole answer is the saved copy (TeachAssist had no marks).
  */
 export function mergeMarks(fresh, saved) {
-  const now = Array.isArray(fresh) ? fresh.map(withoutZeroMarks) : [];
+  const now = Array.isArray(fresh) ? fresh.filter(Boolean).map(withoutZeroMarks) : [];
   const old = savedCourses(saved);
-  if (!now.some(hasData)) return old.length ? { courses: old, stale: true } : { courses: now, stale: false };
-  // One course falling back (a 0% or a blank) is flagged on that course only;
-  // the rest are live, so the screen still reads "Updated just now".
+  if (!now.length) return { courses: old, stale: !!old.length };
+  // The new timetable still matters before the first task has been graded.
   const courses = now.map((c) => {
-    const before = old.find((o) => o.code === c.code);
+    const before = old.find((o) => c.code && o.code === c.code && termStart(o) === termStart(c));
     if (!before) return c;
     // Neither a report that failed to load (reportError) nor a teacher hiding
     // the course ("Please see teacher") may wipe the assignments we had. A live
@@ -152,7 +156,8 @@ export function mergeMarks(fresh, saved) {
   // Kept courses are flagged `saved` so the app can say the mark is from
   // TeachAssist's past, without marking the whole screen as a saved copy.
   const gone = old.filter((o) => !now.some((c) => c.code === o.code)).map((o) => ({ ...o, saved: true }));
-  return { courses: [...courses, ...gone], stale: false };
+  const stale = !now.some(hasData) && courses.every((c) => c.saved);
+  return { courses: [...courses, ...gone], stale };
 }
 
 /**

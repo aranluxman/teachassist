@@ -14,7 +14,7 @@ import { fmtDay, fullCode, letterBadge, scheduleOf, shadeColors, subjectBadge, s
 import { courseMeta, roomLabel } from "./course-names.js";
 import { teacherFor, editTeacher } from "./teachers.js";
 import { preferences } from "./personalization.js";
-import { displayMark, markKind } from "./ta-client.js";
+import { displayMark, markKind, markSource } from "./ta-client.js";
 import { realMark } from "./history.js";
 import { evaluationPhotos } from "./evaluation-photos.js";
 import { animateGauge, countUp, marksHidden, motionEnabled, mountThumb, previousValue, rememberValue, replay } from "./motion.js";
@@ -102,7 +102,7 @@ export async function openCourseDetail(container, course) {
   );
   const mark = displayMark(course);
   const kind = markKind(course);
-  const markLabel = kind === "midterm" ? "Midterm Mark" : kind === "estimate" ? "Estimated Mark" : course.saved ? "Last Saved Mark" : "Current Mark";
+  const markLabel = markSource(course, kind) || "No mark yet";
   const { period, room, term } = scheduleOf(course);
 
   // ── Header: back · code ──
@@ -273,15 +273,15 @@ function buildEvals(evals, kind, course) {
     return frag;
   }
   if (course?.evaluationsSaved && !course.evaluationsPending) {
-    frag.appendChild(el(`<p class="g-empty-note">TeachAssist didn't send this course's assignments this time, so these are from your last sync.</p>`));
+    frag.appendChild(el(`<p class="g-empty-note">These assignments are from your last saved copy.</p>`));
   }
   if (!evals.length) {
     frag.appendChild(
       el(`<div class="card empty-inline" role="status"><b>No evaluations yet</b>${
         kind === "midterm"
           ? "Showing the midterm mark — individual assessments aren't posted yet."
-          : course?.saved
-            ? "TeachAssist is hiding this course's mark right now, so this is the last one it showed."
+          : course?.saved && kind
+            ? "Showing the last saved mark for this course."
           : kind === "current"
             ? "TeachAssist shows a mark for this course but no individual assessments yet."
             : 'Nothing has been posted for this course yet, or it shows "please see teacher" on TeachAssist.'

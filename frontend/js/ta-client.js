@@ -13,7 +13,8 @@
 
 import { requestSignal } from "./request-signal.js";
 import { deviceStore, isSharedDevice, demoSession } from "./device-store.js";
-import { readHistory, recordSnapshot, realMark, courseItems, diffItems, reasonPull } from "./history.js";
+import { readHistory, recordSnapshot, realMark, courseItems, diffItems, reasonPull, inSnapshotTerm } from "./history.js";
+import { courseTerm } from "./term.js";
 import { WORKER_URL } from "./config.js";
 import { DEMO_COURSES, DEMO_SCRAPED_AT } from "./demo-data.js";
 import { readStudentData, writeStudentData } from "./student-store.js";
@@ -289,6 +290,17 @@ export function markKind(c) {
   if (realMark(estimatedMark(c)) != null) return "estimate";
   return "";
 }
+/** Name the number shown, even when a backup contains only an estimate. */
+export function savedMark(course, kind = markKind(course)) {
+  return !!kind && !!(course.saved || (kind === "estimate" && course.evaluationsSaved));
+}
+export function markSource(course, kind = markKind(course)) {
+  if (!kind) return "";
+  const saved = savedMark(course, kind);
+  if (kind === "estimate") return saved ? "Saved estimate" : "Estimated mark";
+  if (kind === "midterm") return saved ? "Saved midterm" : "Midterm mark";
+  return saved ? "Last saved mark" : "Current mark";
+}
 /** Simple average of every course's display mark. */
 export function overallAverage(courses) {
   const m = (courses || []).map(displayMark).filter((x) => x != null);
@@ -422,7 +434,7 @@ function acceptMarks({ courses, savedAt, token }, { refresh = false, useLastMark
     return courses;
   }
   savedCopyAt = savedAt;
-  cache = useLastMarks ? withLastRealMarks(courses) : courses;
+  cache = savedAt ? savedRows(courses) : useLastMarks ? withLastRealMarks(courses) : courses;
   cacheAccount = loginScope();
   cachedAt = savedCopyAt || new Date().toISOString();
   if (!savedCopyAt) saveSnapshot(cache, { checked: refresh });
@@ -494,7 +506,11 @@ export function lastRealMarks(courses, snapshots) {
     const kind = c ? markKind(c) : "current";
     if (kind === "current" || kind === "estimate") return c;
     const midterm = realMark(c.midterm);
+    const start = courseTerm(c)?.start;
     for (let i = snapshots.length - 1; i >= 0; i--) {
+      if (!inSnapshotTerm(snapshots[i], c.code, start)) continue;
+      const source = snapshots[i].kinds?.[c.code];
+      if (source && source !== "current") continue;
       const m = realMark(snapshots[i].marks?.[c.code]);
       // History recorded while only the midterm was showing isn't a current mark.
       if (m != null && m !== midterm) return { ...c, currentMark: m, saved: true };
@@ -513,6 +529,12 @@ export function hasLiveCourses() {
 
 // ---- last saved marks (shown instantly while TeachAssist loads) -------------
 const LAST = "last-marks";
+function savedRows(courses) {
+  return courses.filter(Boolean).map((c) => ({
+    ...c, saved: true, evaluationsSaved: !!c.evaluations?.length,
+  }));
+}
+
 function keepLastMarks(courses, at = cachedAt) {
   try { writeStudentData(LAST, { at, courses }); } catch { /* storage full: not needed to show marks */ }
 }
@@ -523,7 +545,7 @@ function keepLastMarks(courses, at = cachedAt) {
 export async function getSavedCourses() {
   if (isDemo() || !isLoggedIn()) return null;
   const local = readStudentData(LAST, null);
-  if (Array.isArray(local?.courses) && local.courses.length) return { courses: local.courses, savedAt: local.at || null };
+  if (Array.isArray(local?.courses) && local.courses.length) return { courses: savedRows(local.courses), savedAt: local.at || null };
   const scope = loginScope();
   const num = studentNumber(), cred = sealedCred();
   if (!cred) return null;
@@ -536,7 +558,7 @@ export async function getSavedCourses() {
     });
     const body = res.ok ? await res.json() : null;
     if (scope !== loginScope() || !isLoggedIn() || !Array.isArray(body?.courses) || !body.courses.length) return null;
-    return { courses: body.courses, savedAt: body.savedAt || null };
+    return { courses: savedRows(body.courses), savedAt: body.savedAt || null };
   } catch { return null; }
 }
 
@@ -624,12 +646,17 @@ export function signOut() {
 export function getSnapshots() {
   return readHistory(isDemo() ? "demo" : workerUrl());
 }
+export function snapshotTerms(courses) {
+  return Object.fromEntries(courses.map(c => [c.code, courseTerm(c)?.start]).filter(([, start]) => Number.isFinite(start)));
+}
 function saveSnapshot(courses, { checked = false } = {}) {
   try {
     const snap = {
       date: cachedAt || new Date().toISOString(),
       overall: overallAverage(courses),
       marks: Object.fromEntries(courses.map(c => [c.code, displayMark(c)])),
+      kinds: Object.fromEntries(courses.map(c => [c.code, markKind(c)])),
+      terms: snapshotTerms(courses),
       // Every course's assessments, so Recent updates can say *why* a mark moved.
       items: Object.fromEntries(courses.map(c => [c.code, courseItems(c)])),
     };
@@ -648,28 +675,31 @@ function saveSnapshot(courses, { checked = false } = {}) {
  * reasons: what was added / removed / re-marked, and which way it pulled
  * (see history.js). The overall row lists the courses that moved it.
  */
-export function getUpdates(codes) {
+export function getUpdates(codes, terms) {
   const snaps = getSnapshots();
   if (snaps.length < 2) return [];
-  return updatesBetween(snaps[snaps.length - 2], snaps[snaps.length - 1], codes);
+  return updatesBetween(snaps[snaps.length - 2], snaps[snaps.length - 1], codes, terms);
 }
 
 /** Use the same courses for the gauge, the chart and the recent change. */
-export function snapshotAverage(snapshot, codes) {
-  const values = [...codes].map((code) => snapshot.marks?.[code]).filter(Number.isFinite);
+export function snapshotAverage(snapshot, codes, terms) {
+  const values = [...codes].filter(code => inSnapshotTerm(snapshot, code, terms?.[code]))
+    .map((code) => snapshot.marks?.[code]).filter(Number.isFinite);
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 }
 
-export function updatesBetween(prev, cur, codes = null) {
-  if (codes) {
-    prev = { ...prev, overall: snapshotAverage(prev, codes) };
-    cur = { ...cur, overall: snapshotAverage(cur, codes) };
+export function updatesBetween(prev, cur, codes = null, terms = cur.terms) {
+  if (codes || terms) {
+    const included = codes || Object.keys(cur.marks || {});
+    prev = { ...prev, overall: snapshotAverage(prev, included, terms) };
+    cur = { ...cur, overall: snapshotAverage(cur, included, terms) };
   }
   const out = [];
   const changed = (a, b) => a != null && b != null && Math.abs(b - a) >= 0.05;
   const courseRows = [];
   for (const code of Object.keys(cur.marks || {})) {
     if (codes && !codes.has(code)) continue;
+    if (!inSnapshotTerm(prev, code, terms?.[code]) || !inSnapshotTerm(cur, code, terms?.[code])) continue;
     const from = prev.marks?.[code], to = cur.marks[code];
     const diff = diffItems(prev.items?.[code], cur.items?.[code]);
     const reasons = (diff || []).map((r) => ({ ...r, pull: reasonPull(r, from) }));

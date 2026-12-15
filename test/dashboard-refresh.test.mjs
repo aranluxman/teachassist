@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dashboardStatus, renderCourses } from "../frontend/js/courses.js";
-import { updatesBetween } from "../frontend/js/ta-client.js";
+import { updatesBetween, lastRealMarks, snapshotAverage, snapshotTerms, markSource } from "../frontend/js/ta-client.js";
+import { snapshotChanges } from "../frontend/js/history.js";
 import { evaluationImpact } from "../frontend/js/course-detail.js";
 
 test("a successful check distinguishes saved marks from freshly posted marks", () => {
@@ -64,4 +65,30 @@ test("both refresh controls reach the server and keep saved cards on a network f
     }
   }
   assert.equal(attempts, 2);
+});
+
+test("a later enrollment in the same course starts without earlier marks, charts or alerts", () => {
+  const course = { code: "ENG", name: "English 2026-02-02 ~ 2026-06-26" };
+  const terms = snapshotTerms([course]);
+  const codes = new Set(["ENG"]);
+  const old = { date: "2026-01-29T10:00:00Z", marks: { ENG: 88 } };
+  const priorTerm = { ...old, date: "2026-02-05T10:00:00Z", terms: { ENG: Date.UTC(2025, 8, 2) } };
+  const current = { terms, marks: { ENG: 82 } };
+  for (const before of [old, priorTerm]) {
+    assert.equal(snapshotAverage(before, codes, terms), null);
+    assert.deepEqual(lastRealMarks([course], [before]), [course]);
+    assert.deepEqual(snapshotChanges(before, current), []);
+    assert.deepEqual(updatesBetween(before, current, codes), []);
+  }
+  assert.equal(lastRealMarks([course], [current])[0].currentMark, 82);
+  for (const kind of ["midterm", "estimate"]) {
+    assert.deepEqual(lastRealMarks([course], [{ ...current, kinds: { ENG: kind } }]), [course]);
+  }
+});
+
+test("a saved estimate never looks like a new official mark", () => {
+  const course = { evaluationsSaved: true, evaluations: [{ percent: 80 }] };
+  assert.equal(markSource(course), "Saved estimate");
+  assert.equal(markSource({ ...course, currentMark: 86 }), "Current mark");
+  assert.equal(markSource({ midterm: 74, saved: true }), "Saved midterm");
 });
