@@ -11,7 +11,20 @@ const result = await build({
 });
 const code = result.outputFiles[0].text;
 if (process.argv.includes('--check')) {
-  if (await readFile(output, 'utf8') !== code) {
+  const committed = await readFile(output, 'utf8');
+  if (committed !== code) {
+    const actual = committed.split('\n');
+    const expected = code.split('\n');
+    // Keep the diagnostic small and avoid printing source or configuration.
+    const differences = [];
+    for (let i = 0; i < Math.max(actual.length, expected.length) && differences.length < 8; i++) {
+      if (actual[i] === expected[i]) continue;
+      const a = actual[i] ?? '', b = expected[i] ?? '';
+      let column = 0;
+      while (column < a.length && a[column] === b[column]) column++;
+      differences.push(`${i + 1}:${column + 1} (${a.length} → ${b.length} chars)`);
+    }
+    console.error('Bundle differences at', differences.join(', '));
     throw new Error('frontend/_worker.js is stale. Run npm --prefix worker run build:pages and commit the result.');
   }
   console.log('Pages backend bundle matches its source.');
