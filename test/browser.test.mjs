@@ -84,7 +84,8 @@ async function connect(t, binary, options) {
   const call = async (path, body, method = "POST") => {
     const res = await fetch(base + path, {
       method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      signal: AbortSignal.timeout(25000),
+      // A cold Firefox launch on a busy runner can take over 25 seconds.
+      signal: AbortSignal.timeout(path === "/session" ? 60000 : 25000),
     });
     const { value } = await res.json();
     if (!res.ok) throw new Error(path + ": " + value.message);

@@ -26,7 +26,7 @@ source and rebuild command live in [`../worker`](../worker).
 - **Class Schedule** — a Liquid Glass sheet with one subject-tinted card per
   class in period order (P1, P2, P3…): code, name, class time (estimated from your school's bell times),
   room and the current mark. **Add to Calendar** adds each class to Google
-  Calendar, repeating every school day; **Manage Courses** lets you rename a
+  Calendar as a weekday draft. Review holidays before saving. **Manage Courses** lets you rename a
   course and fix its room or start/end time (saved on this device).
 - **Course detail** — swipeable mark gauge / grade progression / course info
   (period, room, term dates, midterm and final), an **Evaluations** list with
@@ -100,12 +100,11 @@ frontend/
   js/courses.js       course list, overall gauge, schedule + updates sheets, shared helpers
   js/course-detail.js gauge/chart/info pager, evaluations + sheet, strand breakdown
   js/guidance.js      YRDSB / Ontario guidance resources
-  js/assistant.js     assistant chat screen (composer, messages, quick calculator)
-  js/assistant-chat.js conversation engine: follow-ups, clarifications, AI hand-off
-  js/assistant-session.js session-only, per-account chat storage
-  css/v5.css          chat layout and compact phone layout (loaded last)
-  js/links.js         Student Tools links (stored locally, editable)
-  js/settings.js      account, data refresh, themes, Worker connection
+  js/assistant.js     Gemini chat, local history and grade sharing
+  js/notes-store.js   notebook and note synchronization
+  js/calendar-store.js calendar synchronization and reminders
+  js/settings.js      account, accessibility, privacy, export and deletion
+  notifications-sw.js static offline resources and notification clicks
 ```
 
 ## Colour & contrast
@@ -121,7 +120,8 @@ light and dark themes.
 
 Use Node 22. Run `npm test` at the repository root for browser, grade math,
 backup and session tests. ChromeDriver and GeckoDriver run the browser checks
-against a loopback server with synthetic responses. The PostgreSQL test uses
+against a loopback server with synthetic responses. On a Mac with Safari WebDriver
+enabled, run `TA_TEST_SAFARI=1 node --test test/browser.test.mjs`. The PostgreSQL test uses
 a temporary database when the server tools are installed. Look for skipped
 checks in the test output. Run `npm ci --prefix worker` and
 `npm --prefix worker test` for the simulated Worker and bundle checks.
@@ -136,7 +136,7 @@ checks in the test output. Run `npm ci --prefix worker` and
 The home page accepts a student number and password. The sign-in service runs on
 this website’s own origin. The normal saved login is a server-sealed credential.
 
-On a personal device, **Settings → Account & data → Device sign-in** lets
+On a personal device, **Settings → Courses & Privacy → Lock App with Biometrics** lets
 students add passkey protection on browsers and authenticators that support
 WebAuthn PRF. The OS may use Touch ID, Face ID or another verification method.
 The passkey unlocks the saved login, and students can still use their school
@@ -154,22 +154,18 @@ GET, cache and debug routes.
   including intraday changes. The chart follows currently displayed courses and
   honors Hide grades. Legacy unscoped snapshots are not imported because their
   account cannot be established.
-- Profile, quick-action visibility, volunteer entries, appointments, and
-  notification preferences are separate for each account and demo mode. They do
-  not sync across devices. Uploaded profile/cover images accept PNG/JPEG/WebP up
-  to 750 KB each. Student ID is a personal reference, not an official credential.
-- Teacher search searches teacher names supplied with courses. The current live
-  parser may not return teacher details; students can add/remove personal teacher
-  contacts on this device. These are labeled as personal contacts, not an official
-  staff directory. The bundled demo includes sample teachers.
-- Volunteer hours are a personal log; school approval is separate. The exam
-  calculator supports required exam marks and projected final grades.
+- School, photos, volunteer entries and teacher contacts are kept locally.
+  The display name can also be included in a Dreams backup. Profile photos
+  are resized to JPEG. Student ID is for personal reference only.
+- Teacher search opens the Ontario College of Teachers register with the
+  entered name. The exam calculator supports required and projected grades.
 - Calendar events share the notes backup. Notifications check for upcoming
   deadlines while the app is open. These reminders do not book appointments.
-- Mark checks run every five minutes while the page is visible. In-page alerts
+- When enabled, mark checks run every five minutes while visible and unlocked. In-page alerts
   work without permission. Device notifications require browser permission and
   may require home-screen installation on phones. The service worker supports notifications and caches static app
   assets. It does not cache API requests or check marks while the app is closed. Failed requests do not generate “no change” notifications.
+
 ### Ask AI — study assistant (optional, Google Gemini)
 
 Guidance → **Ask AI** (`#guidance/assistant`) answers school questions (concepts,
