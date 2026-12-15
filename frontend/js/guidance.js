@@ -73,11 +73,11 @@ export function linkRow(item) {
   const kind = KIND[item.kind] || KIND.board;
   const row = el(`
     <div class="link-row-wrap">
-      <a class="link-row" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">
+      <a class="link-row" href="${escapeHtml(item.url)}" target="_blank" rel="noopener" aria-label="${escapeHtml(item.label)} (opens in a new tab)">
         <span class="link-icon tone-${item.kind}" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${kind.svg}</svg></span>
         <span class="link-text"><b>${escapeHtml(item.label)}</b><small>${escapeHtml(item.sub)}</small><small class="link-host">${escapeHtml(kind.label)} · ${escapeHtml(host(item.url))} ↗</small></span>
       </a>
-      ${item.call ? `<div class="link-actions"><a class="chip" href="${item.call}">${icon("phone", 14)} Call</a><a class="chip" href="${item.text}">Text</a></div>` : ""}
+      ${item.call ? `<div class="link-actions"><a class="chip" href="${item.call}" aria-label="Call ${escapeHtml(item.label)}">${icon("phone", 14)} Call</a><a class="chip" href="${item.text}" aria-label="Text ${escapeHtml(item.label)}">Text</a></div>` : ""}
     </div>`);
   return row;
 }

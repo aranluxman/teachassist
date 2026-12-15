@@ -163,8 +163,8 @@ export async function renderCalendar(container, signal) {
         <button type="button" class="cal-today" data-today>Today</button>
       </div>
       <div class="cal-seg" role="group" aria-label="Calendar range">
-        <button type="button" data-mode="month" aria-pressed="${!week}">${GLYPHS.calendar}<span>Month</span></button>
-        <button type="button" data-mode="week" aria-pressed="${week}">${I.list}<span>Week</span></button>
+        <button type="button" data-mode="month" aria-label="Month" aria-pressed="${!week}">${GLYPHS.calendar}<span>Month</span></button>
+        <button type="button" data-mode="week" aria-label="Week" aria-pressed="${week}">${I.list}<span>Week</span></button>
       </div>
     </div>`));
     main.querySelector(".cal-title").textContent = title;

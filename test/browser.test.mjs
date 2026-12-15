@@ -103,12 +103,13 @@ async function connect(t, binary, options) {
     await execute("document.querySelector(arguments[0]).scrollIntoView({block:'center',behavior:'instant'})", css);
     await send(element + "/click");
   };
+  const accessibleName = (el) => call(root + "/element/" + el["element-6066-11e4-a52e-4f735466cecf"] + "/computedlabel", undefined, "GET");
   const type = async (css, text) => send(await find(css) + "/value", { text });
   const key = (value) => send("/actions", { actions: [{
     type: "key", id: "keyboard", actions: [{ type: "keyDown", value }, { type: "keyUp", value }],
   }] });
   const visit = async (url) => { await send("/url", { url }); await send("/frame", { id: 0 }); };
-  return { visit, click, type, key, find, execute, confirm: () => send("/alert/accept"), close: () => call(root, undefined, "DELETE") };
+  return { visit, click, type, key, find, execute, accessibleName, confirm: () => send("/alert/accept"), close: () => call(root, undefined, "DELETE") };
 }
 
 for (const [binary, options] of [
@@ -120,21 +121,21 @@ for (const [binary, options] of [
     skip: available ? false : binary + " is not installed", timeout: 120000,
   }, async (t) => {
     const { url, api } = await serve(t);
-    const { visit, click, type, key, find, execute, confirm, close } = await connect(t, binary, options);
+    const { visit, click, type, key, find, execute, accessibleName, confirm, close } = await connect(t, binary, options);
     const unnamed = [];
     const checkLabels = async (screen) => {
       // Smoke check the rendered controls. This does not replace a screen reader review.
-      const missing = await execute(`
+      const controls = await execute(`
         const usable = el => el.getClientRects().length && !el.closest("[inert], [aria-hidden=true]") && getComputedStyle(el).visibility === "visible";
-        const named = el => el.getAttribute("aria-label")?.trim() || el.title?.trim()
-          || el.getAttribute("aria-labelledby")?.split(/\\s+/).some(id => document.getElementById(id)?.textContent.trim())
-          || [...(el.labels || [])].some(l => l.textContent.trim())
-          || (el.matches("button,a") && (el.innerText?.trim() || el.querySelector("img[alt]")?.alt.trim()));
-        const controls = [...document.querySelectorAll("button,a[href],input,select,textarea,[contenteditable=true]")];
-        return [...controls.filter(el => !named(el)), ...document.querySelectorAll("img:not([alt])")]
-          .filter(usable).map(el => el.localName + "#" + el.id + "." + el.className);
+        return [...document.querySelectorAll("button,a[href],input,select,textarea,[contenteditable=true],img:not([alt])")]
+          .filter(usable).map(el => ({
+            element: el, image: el.localName === "img",
+            id: el.localName + "#" + el.id + "." + el.className + " " + Object.keys(el.dataset).join(" ")
+          }));
       `);
-      unnamed.push(...missing.map(id => screen + " " + id));
+      for (const { element, image, id } of controls) {
+        if (image || !(await accessibleName(element))?.trim()) unnamed.push(screen + " " + id);
+      }
     };
     const fits = async (screen) => {
       await checkLabels(screen);
