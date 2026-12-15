@@ -152,3 +152,42 @@ test('a quick sign-in is a starting picture: shown at once, never live marks or 
     assert.equal(full.saved, undefined, 'viewing a backup does not relabel the live object');
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('a failed storage write cannot pair a new login with the previous student', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { isLoggedIn, sessionToken } = await import('../frontend/js/ta-client.js');
+  globalThis.fetch = async () => Response.json([], { headers: {
+    'X-TeachAssist-Cred': 'test-box', 'X-TeachAssist-Session': 'test-session',
+  } });
+  for (const field of ['ta_cred', 'ta_login_generation', 'ta_student_number', 'session']) {
+    globalThis.sessionStorage = memoryStorage();
+    globalThis.localStorage = memoryStorage();
+    await login('111', 'fixture');
+    const storage = field === 'session' ? sessionStorage : localStorage;
+    const set = storage.setItem;
+    storage.setItem = (k, v) => {
+      if (k === field || (field === 'session' && k.endsWith(':222'))) throw new Error('quota exceeded');
+      set(k, v);
+    };
+    await assert.rejects(() => login('222', 'fixture'), /browser storage/);
+    assert.equal(isLoggedIn(), false);
+    assert.equal(sessionToken(), '');
+    for (const name of ['ta_student_number', 'ta_cred', 'ta_login_generation']) assert.equal(localStorage.getItem(name), null);
+    for (const id of ['111', '222']) assert.equal(sessionStorage.getItem('ta-session:' + WORKER_URL + ':' + id), null);
+  }
+});
+
+test('a malformed success response leaves readable marks and login intact', async t => {
+  const { getCourses } = await import('../frontend/js/ta-client.js');
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => Response.json([{ code: 'ENG', currentMark: 86 }], { headers: { 'X-TeachAssist-Cred': 'fixture' } });
+  await login('123', 'fixture');
+  for (const body of [[null], [{}], [{ code: 'ENG', evaluations: [null] }]]) {
+    globalThis.fetch = async () => Response.json(body);
+    await assert.rejects(() => getCourses({ refresh: true }), /incomplete course data/);
+    assert.equal((await getCourses())[0].currentMark, 86);
+    assert.equal(localStorage.getItem('ta_cred'), 'fixture');
+  }
+});

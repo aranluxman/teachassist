@@ -21,7 +21,7 @@ import { setSharedDevice, storageAvailable } from "./device-store.js";
 import { appLocked, markAppUnlocked } from "./app-lock.js";
 const ready = storageAvailable();
 if (!ready) {
-  document.getElementById("auth-error").textContent = "This browser blocks site storage. Allow it to sign in or try the demo.";
+  document.getElementById("auth-error").textContent = "To sign in or open the demo, allow site storage in this browser and reload.";
   document.querySelectorAll("[data-demo], #auth-form input, #auth-form button").forEach((control) => { control.disabled = true; });
 } else {
   clearLegacyPasswords();

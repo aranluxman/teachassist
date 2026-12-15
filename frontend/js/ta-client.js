@@ -312,6 +312,13 @@ export function sessionToken() {
   return sessionStorage.getItem(`ta-session:${workerUrl()}:${studentNumber()}`) || "";
 }
 
+// Only replace a readable dashboard with a complete course list.
+function validCourses(list) {
+  return Array.isArray(list) && list.every(c =>
+    c && (typeof c.code === "string" || typeof c.name === "string") &&
+    (c.evaluations == null || (Array.isArray(c.evaluations) && c.evaluations.every(e => e && typeof e === "object"))));
+}
+
 // ---- network ---------------------------------------------------------------
 /** `secret` is { password } on sign-in, or { cred } (the sealed box) on refresh.
  *  `quick: true` asks for the course list only, without any assignments. */
@@ -340,7 +347,7 @@ async function postMarks(username, secret) {
   if (res.status === 401 && body?.error === "Unauthorized") {
     throw new Error("This sign-in server is out of date. Use Reset sign-in connection below, then try again.");
   }
-  if (body?.code?.startsWith("TA_") && typeof body.error === "string") {
+  if (typeof body?.code === "string" && body.code.startsWith("TA_") && typeof body.error === "string") {
     const error = new Error(body.error);
     error.code = body.code;
     // Secret-free sign-in steps (no passwords, student numbers or cookie values).
@@ -352,7 +359,7 @@ async function postMarks(username, secret) {
     throw new Error("The website’s sign-in service is not available yet. Please ask the site owner to redeploy the latest website version.");
   }
   if (!res.ok) throw new Error((body && body.error) || `Worker returned HTTP ${res.status}`);
-  if (!Array.isArray(body)) throw new Error("Unexpected response from the Worker.");
+  if (!validCourses(body)) throw new Error("TeachAssist sent incomplete course data. Try refreshing again.");
   return {
     courses: body,
     savedAt: res.headers.get("X-TeachAssist-Saved-At"),
@@ -388,28 +395,47 @@ export async function login(num, pass) {
   const result = await postMarks(username, { password: pass, quick: true });
   ensureCurrent(revision, identity);
   if (scope !== loginScope()) throw new Error("Your sign-in changed. Try again.");
+  if (!result.cred) throw new Error("Sign-in could not be saved securely. Please contact the site owner.");
+  let record;
   if (previous?.student === username) {
-    if (!result.cred) throw new Error("The sign-in service couldn’t save a protected session. Try again later.");
-    const record = { ...previous, generation: crypto.randomUUID(), box: await encryptDeviceCredential(previous, result.cred) };
+    record = { ...previous, generation: crypto.randomUUID(), box: await encryptDeviceCredential(previous, result.cred) };
     ensureCurrent(revision, identity);
-    localStorage.setItem(LS.protected, JSON.stringify(record));
-    storeUnlockedCredential(record, result.cred);
-  } else {
-    keepCredential(result.cred);
-    if (previous) localStorage.removeItem(LS.protected);
+    if (scope !== loginScope()) throw new Error("Your sign-in changed. Try again.");
   }
-  deviceStore().setItem(LS.num, username);
-  deviceStore().setItem(LS.login, loginId);
-  sessionStorage.removeItem(LS.demo);
-  localStorage.removeItem(LS.demo);
-  if (!isSharedDevice()) localStorage.removeItem(LS.expired);
-  // A new login must not reuse a previous account's in-memory data or token.
-  cache = null;
-  cacheAccount = null;
-  inflight = null;
-  cachedAt = savedCopyAt = null;
-  sessionStorage.removeItem(`ta-session:${workerUrl()}:${username}`);
-  return acceptMarks(result);
+
+  // Stage the sealed credential and token before publishing the account number.
+  // If storage fills up, no partial login can be paired with a previous student.
+  const storage = deviceStore();
+  const prior = studentNumber();
+  const tokenKey = (student) => `ta-session:${workerUrl()}:${student}`;
+  cache = cacheAccount = inflight = cachedAt = savedCopyAt = null;
+  try {
+    storage.removeItem(LS.num);
+    if (prior) sessionStorage.removeItem(tokenKey(prior));
+    sessionStorage.removeItem(tokenKey(username));
+    sessionStorage.removeItem(LS.unlocked);
+    if (record) {
+      localStorage.setItem(LS.protected, JSON.stringify(record));
+      storeUnlockedCredential(record, result.cred);
+    } else {
+      keepCredential(result.cred);
+      if (previous) localStorage.removeItem(LS.protected);
+    }
+    if (result.token) sessionStorage.setItem(tokenKey(username), result.token);
+    storage.setItem(LS.login, loginId);
+    sessionStorage.removeItem(LS.demo);
+    localStorage.removeItem(LS.demo);
+    if (!isSharedDevice()) localStorage.removeItem(LS.expired);
+    storage.setItem(LS.num, username);
+  } catch {
+    storage.removeItem(LS.num);
+    storage.removeItem(LS.login);
+    storage.removeItem(LS.cred);
+    sessionStorage.removeItem(LS.unlocked);
+    sessionStorage.removeItem(tokenKey(username));
+    throw new Error("Couldn’t finish signing in. Check available browser storage and try again.");
+  }
+  return acceptMarks({ ...result, token: null });
 }
 
 /** Open the local box with the passkey, then validate it with the Worker. */
@@ -545,7 +571,7 @@ function keepLastMarks(courses, at = cachedAt) {
 export async function getSavedCourses() {
   if (isDemo() || !isLoggedIn()) return null;
   const local = readStudentData(LAST, null);
-  if (Array.isArray(local?.courses) && local.courses.length) return { courses: savedRows(local.courses), savedAt: local.at || null };
+  if (validCourses(local?.courses) && local.courses.length) return { courses: savedRows(local.courses), savedAt: local.at || null };
   const scope = loginScope();
   const num = studentNumber(), cred = sealedCred();
   if (!cred) return null;
@@ -557,7 +583,7 @@ export async function getSavedCourses() {
       signal: requestSignal(8000),
     });
     const body = res.ok ? await res.json() : null;
-    if (scope !== loginScope() || !isLoggedIn() || !Array.isArray(body?.courses) || !body.courses.length) return null;
+    if (scope !== loginScope() || !isLoggedIn() || !validCourses(body?.courses) || !body.courses.length) return null;
     return { courses: savedRows(body.courses), savedAt: body.savedAt || null };
   } catch { return null; }
 }
