@@ -1,7 +1,6 @@
 // Sign-in page: two-step form (student number → password), demo, the About /
 // Help / feature pop-ups, and the install prompt. Kept out of index.html so the
 // Content-Security-Policy can forbid inline scripts.
-import "./site-address.js";
 import { registerServiceWorker, installMode, promptInstall, onInstallChange } from "./install.js";
 import {
   login,

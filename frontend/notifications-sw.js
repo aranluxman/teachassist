@@ -1,6 +1,6 @@
 // Offline copies are restricted to this app's public, static files.
 // Login, marks, backup and chat requests are always network-only.
-const SHELL = 'ta-shell-v16';
+const SHELL = 'ta-shell-v17';
 const PRECACHE = [
   'index.html', 'app.html', 'css/app-lock.css', 'css/assistant.css', 'css/calendar.css',
   'css/custom.css', 'css/glass.css', 'css/graph.css', 'css/guidance-hub.css', 'css/liquid.css',
@@ -13,7 +13,7 @@ const PRECACHE = [
   'js/demo-data.js', 'js/device-sign-in.js', 'js/device-store.js', 'js/glass.js', 'js/history.js',
   'js/install.js', 'js/motion.js', 'js/notifications.js', 'js/personalization.js',
   'js/request-signal.js', 'js/router.js', 'js/schedule.js', 'js/schools.js',
-  'js/sign-in-progress.js', 'js/sign-in.js', 'js/site-address.js', 'js/student-store.js',
+  'js/sign-in-progress.js', 'js/sign-in.js', 'js/student-store.js',
   'js/subjects.js', 'js/swipe.js', 'js/ta-client.js', 'js/teachers.js', 'js/term.js',
   'js/theme.js', 'js/ui-kit.js',
 ];
