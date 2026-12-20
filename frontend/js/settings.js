@@ -464,8 +464,9 @@ export const MADE_BY = `<p class="made-by">Built by <a href="https://intelligent
 function legalCard() {
   const card = el(`
     <section class="card settings-group"><h2>Legal</h2>
-      <p class="group-note">See our policies and who made this app.</p>
+      <p class="group-note">Visit our website, read our policies and see who made this app.</p>
       <div class="legal-links">
+        <a href="https://teachassist.intelligentautomations.ca/" target="_blank" rel="noopener">Visit our website ${EXTERNAL}</a>
         <a href="legal/privacy.html" target="_blank" rel="noopener">Privacy Policy ${EXTERNAL}</a>
         <a href="legal/terms.html" target="_blank" rel="noopener">Terms of Service ${EXTERNAL}</a>
         <a href="legal/delete.html" target="_blank" rel="noopener">Delete your data ${EXTERNAL}</a>
