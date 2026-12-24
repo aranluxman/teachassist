@@ -17,6 +17,8 @@
 //                segmented controls (Evaluations ⇄ Breakdown): their thumb
 //                follows the finger 1:1 and a flick throws it to the other side.
 //   • Glow       wherever you tap, a soft glow in the theme's accent colour.
+//   • Refraction the tab bar and segmented controls bend what's behind their
+//                edges like real glass (js/liquid-lens.js; Chromium only).
 //
 // Everything that moves checks motionEnabled(), so Settings → Interface
 // animations off (or prefers-reduced-motion) leaves the app static. Nothing
@@ -24,6 +26,7 @@
 // ============================================================================
 
 import { motionEnabled } from "./motion.js";
+import { initRefraction } from "./liquid-lens.js";
 
 const SURFACES = ".tabbar, .g-header.g-stuck, .segmented, .g-btn, .app-notice, .composer, .auth-card, .sheet";
 const PRESSABLE = ".g-btn, .tabbar button, .segmented button, .suggest-chip, .msg-actions .chip";
@@ -43,6 +46,7 @@ export function initGlass() {
   initTabLens();
   initToggleLens();
   initSegmentLens();
+  initRefraction();
 }
 
 /** Swallow the browser's own click that follows a drag (programmatic

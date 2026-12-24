@@ -83,6 +83,13 @@ html[data-mode] {
   --glass-lens: radial-gradient(120% 90% at 35% 18%, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.12) 58%, rgba(255, 255, 255, 0.06));
   --glass-lens-rim: inset 0 0 0 1px rgba(255, 255, 255, 0.75), inset 0 2px 2px rgba(255, 255, 255, 0.7), inset 0 -3px 6px rgba(0, 0, 0, 0.12), 0 6px 18px rgba(0, 0, 0, 0.24);
   --glass-lens-filter: saturate(180%) brightness(1.08);
+  /* Real Liquid Glass on the navigation (B8): the clearer rim around a
+     frosted core, the specular edge, and the bevel's inner light. */
+  --glass-alpha-edge: 30%;
+  --glass-bg-edge: color-mix(in srgb, var(--accent) 4%, color-mix(in srgb, var(--glass-surface) var(--glass-alpha-edge), transparent));
+  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.14) 24%, rgba(255, 255, 255, 0.02) 46%, rgba(255, 255, 255, 0.02) 58%, rgba(255, 255, 255, 0.12) 80%, rgba(255, 255, 255, 0.4));
+  --glass-bevel: inset 0 1px 1px rgba(255, 255, 255, 0.2), inset 0 -1px 2px rgba(0, 0, 0, 0.3), inset 0 0 12px rgba(255, 255, 255, 0.06);
+  --glass-nav-blur: var(--glass-blur);
   --glass-radius: 26px;
   --glass-ease: cubic-bezier(0.16, 1, 0.3, 1);
 
@@ -98,6 +105,9 @@ html[data-mode="light"] {
   --glass-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
   --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0) 55%);
   --glass-spot: radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0) 42%);
+  --glass-alpha-edge: 26%;
+  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 1), rgba(255, 255, 255, 0.5) 22%, rgba(255, 255, 255, 0.08) 46%, rgba(255, 255, 255, 0.08) 58%, rgba(255, 255, 255, 0.45) 80%, rgba(255, 255, 255, 0.95));
+  --glass-bevel: inset 0 1px 1.5px rgba(255, 255, 255, 0.9), inset 0 -1px 2px rgba(0, 0, 0, 0.06), inset 0 0 14px rgba(255, 255, 255, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.07);
   --amb-1: 100%;
   --amb-2: 22%;
   --amb-3: 30%;
@@ -106,6 +116,8 @@ html[data-mode="light"] {
 /* Solid fallback: one token swap, so nothing moves when it toggles. */
 html[data-mode][data-glass="false"] {
   --glass-bg: var(--glass-bg-solid);
+  --glass-bg-edge: var(--glass-bg-solid);
+  --glass-rim: linear-gradient(transparent, transparent);
   --glass-lens: var(--glass-tint-strong);
   --glass-lens-filter: none;
   --glass-bg-thick: var(--glass-bg-solid);
@@ -122,6 +134,8 @@ html[data-mode][data-glass="false"] {
 @media (prefers-reduced-transparency: reduce) {
   html[data-mode] {
     --glass-bg: var(--glass-bg-solid);
+    --glass-bg-edge: var(--glass-bg-solid);
+    --glass-rim: linear-gradient(transparent, transparent);
     --glass-lens: var(--glass-tint-strong);
     --glass-lens-filter: none;
     --glass-bg-thick: var(--glass-bg-solid);
@@ -139,6 +153,9 @@ html[data-mode][data-glass="false"] {
 @media (prefers-contrast: more) {
   html[data-mode] {
     --glass-bg: var(--glass-surface);
+    --glass-bg-edge: var(--glass-surface);
+    --glass-rim: linear-gradient(transparent, transparent);
+    --glass-bevel: none;
     --glass-lens: var(--glass-tint-strong);
     --glass-lens-filter: none;
     --glass-bg-thick: var(--glass-surface);
@@ -160,6 +177,7 @@ html[data-mode][data-glass="false"] {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   html[data-mode] {
     --glass-bg: var(--glass-bg-solid);
+    --glass-bg-edge: var(--glass-bg-solid);
     --glass-bg-thick: var(--glass-bg-solid);
     --glass-bg-clear: var(--glass-bg-solid);
     --glass-tint: var(--glass-tint-strong);
@@ -441,6 +459,88 @@ html[data-mode].m-on .segmented.m-has-thumb .m-thumb {
 }
 html[data-mode].m-on .segmented.m-has-thumb button.active {
   background: transparent;
+}
+
+/* ── B8 · Real Liquid Glass on the navigation ───────────────────────────── */
+/* The tab bar and the segmented controls (Evaluations ⇄ Breakdown, System /
+   Dark / Light) are built like iOS 26's navigation glass:
+     • a thin, clearer rim where the page shows through, and in Chromium
+       bends like a lens (js/liquid-lens.js);
+     • a frosted core behind the labels at the full --glass-bg, so text keeps
+       the contrast test/glass.test.mjs checks;
+     • a specular edge, brightest where the light hits (top left and bottom
+       right), and an inner bevel;
+     • thumbs of tinted glass with the same edge.
+   Every token used here is switched off by the solid fallbacks above. */
+html[data-mode] :is(.tabbar, .segmented) {
+  --core-x: 22px;
+  --core-y: 9px;
+  isolation: isolate;
+  border-color: transparent;
+  background: var(--glass-bg-edge);
+  -webkit-backdrop-filter: var(--glass-nav-blur);
+  backdrop-filter: var(--glass-nav-blur);
+  box-shadow: var(--glass-bevel);
+}
+html[data-mode] .tabbar {
+  box-shadow: var(--glass-bevel), var(--glass-shadow);
+}
+/* The frosted core: fades into the rim instead of ending on a line. */
+html[data-mode] :is(.tabbar, .segmented)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--glass-spot), var(--glass-sheen), var(--glass-bg);
+  -webkit-mask:
+    linear-gradient(90deg, transparent, #000 var(--core-x), #000 calc(100% - var(--core-x)), transparent),
+    linear-gradient(180deg, transparent, #000 var(--core-y), #000 calc(100% - var(--core-y)), transparent);
+  -webkit-mask-composite: source-in;
+  mask:
+    linear-gradient(90deg, transparent, #000 var(--core-x), #000 calc(100% - var(--core-x)), transparent),
+    linear-gradient(180deg, transparent, #000 var(--core-y), #000 calc(100% - var(--core-y)), transparent);
+  mask-composite: intersect;
+}
+/* The specular edge: a gradient ring drawn over the (transparent) border. */
+html[data-mode] :is(.tabbar, .segmented, .m-tab-indicator, .segmented .m-thumb)::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: var(--glass-rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+html[data-mode] :is(.m-tab-indicator, .segmented .m-thumb)::after {
+  inset: 0;
+  opacity: 0.85;
+}
+/* Thumbs: tinted glass with the bevel, not a flat fill. */
+html[data-mode] :is(.m-tab-indicator, .segmented .m-thumb) {
+  background: var(--glass-sheen), var(--glass-tint);
+  box-shadow: var(--glass-bevel), 0 3px 10px rgba(0, 0, 0, 0.1);
+}
+/* Pressed, the thumb's edge brightens as it lifts into a lens. */
+html[data-mode] :is(.tabbar, .segmented).g-lens :is(.m-tab-indicator, .m-thumb)::after {
+  padding: 1.5px;
+  opacity: 1;
+}
+/* Inside a sheet the control is a tinted capsule, not glass (B1's rule). */
+html[data-mode] .sheet .segmented::before,
+html[data-mode] .sheet .segmented::after {
+  content: none;
+}
+/* Refraction, only where the browser draws it and glass is on. */
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  html.lg-refract[data-mode]:not([data-glass="false"]) :is(.tabbar, .segmented) {
+    --glass-nav-blur: var(--lg-filter,) blur(5px) saturate(185%) brightness(1.04);
+  }
 }
 
 /* ── B4 · Round glass buttons ───────────────────────────────────────────── */

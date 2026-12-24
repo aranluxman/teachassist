@@ -206,3 +206,57 @@ test("sliding thumbs are positioned with `translate`, so the lens's `scale` can'
   assert.match(js, /initTabLens\(\);/);
   assert.match(js, /initToggleLens\(\);/);
 });
+
+// ── Real Liquid Glass on the navigation (glass.css B8, js/liquid-lens.js) ──
+test("the lens map is neutral in the middle and bends inward at the rim", async () => {
+  const { lensVector, lensMap } = await import("../frontend/js/liquid-lens.js");
+  const [w, h, r, bezel] = [360, 72, 36, 24];
+  assert.deepEqual(lensVector(180, 36, w, h, r, bezel).map(Math.abs), [0, 0], "flat middle");
+  // At each edge the backdrop is sampled from further inside.
+  assert.ok(lensVector(w - 0.5, 36, w, h, r, bezel)[0] < -0.7, "right edge pulls from the left");
+  assert.ok(lensVector(0.5, 36, w, h, r, bezel)[0] > 0.7, "left edge pulls from the right");
+  assert.ok(lensVector(180, 0.5, w, h, r, bezel)[1] > 0.7, "top edge pulls from below");
+  assert.ok(lensVector(180, h - 0.5, w, h, r, bezel)[1] < -0.7, "bottom edge pulls from above");
+  // The bevel is a curve: weaker halfway in than at the rim.
+  assert.ok(Math.abs(lensVector(180, 12, w, h, r, bezel)[1]) < Math.abs(lensVector(180, 2, w, h, r, bezel)[1]));
+  // A rounded rectangle: outside the corner nothing moves.
+  assert.deepEqual(lensVector(0.5, 0.5, 200, 60, 20, 16).map(Math.abs), [0, 0]);
+  const map = lensMap(40, 20, 10, 8);
+  assert.equal(map.length, 40 * 20 * 4);
+  assert.deepEqual([...map.slice((10 * 40 + 20) * 4, (10 * 40 + 20) * 4 + 4)], [128, 128, 128, 255], "middle pixel is 'no shift'");
+});
+
+test("refraction only runs where the browser draws it", async () => {
+  const { canRefract } = await import("../frontend/js/liquid-lens.js");
+  assert.equal(canRefract({ userAgentData: { brands: [{ brand: "Chromium" }, { brand: "Google Chrome" }] } }), true);
+  assert.equal(canRefract({}), false, "Safari and Firefox have no userAgentData");
+  assert.equal(canRefract({ userAgentData: { brands: [{ brand: "Not.A/Brand" }] } }), false);
+  assert.equal(canRefract(null), false);
+  assert.match(read("frontend/js/glass.js"), /import \{ initRefraction \} from "\.\/liquid-lens\.js";[\s\S]*initRefraction\(\);/);
+  assert.match(read("frontend/notifications-sw.js"), /'js\/liquid-lens\.js'/, "the module is cached for offline use");
+});
+
+test("navigation glass keeps labels on the full --glass-bg and every switch turns refraction off", () => {
+  const css = glass.replace(/\/\*[\s\S]*?\*\//g, "");
+  // The frosted core behind the labels is the same --glass-bg the contrast
+  // test checks; only the rim around it is clearer.
+  assert.match(css, /:is\(\.tabbar, \.segmented\)::before \{[^}]*background: var\(--glass-spot\), var\(--glass-sheen\), var\(--glass-bg\);/);
+  assert.match(css, /:is\(\.tabbar, \.segmented\) \{[^}]*backdrop-filter: var\(--glass-nav-blur\);/);
+  // The SVG lens is only used under html.lg-refract, with glass on, and
+  // never with Reduce Transparency or Increase Contrast.
+  const refract = css.match(/@media \(prefers-reduced-transparency: no-preference\) and \(prefers-contrast: no-preference\) \{([\s\S]*?)\n\}/);
+  assert.ok(refract, "refraction sits behind both accessibility settings");
+  assert.match(refract[1], /html\.lg-refract\[data-mode\]:not\(\[data-glass="false"\]\) :is\(\.tabbar, \.segmented\) \{\s*--glass-nav-blur: var\(--lg-filter,\) blur\(/);
+  assert.equal(css.match(/var\(--lg-filter/g).length, 1, "the lens filter is applied in one place only");
+  // The clearer rim and the specular edge go solid with every fallback.
+  for (const fallback of [
+    block(glass, 'html[data-mode][data-glass="false"]'),
+    glass.match(/@media \(prefers-reduced-transparency: reduce\) \{([\s\S]*?)\n\}/)[1],
+    glass.match(/@media \(prefers-contrast: more\) \{([\s\S]*?)\n\}/)[1],
+  ]) {
+    assert.match(fallback, /--glass-bg-edge: var\(--glass-(bg-solid|surface)\);/);
+    assert.match(fallback, /--glass-rim: linear-gradient\(transparent, transparent\);/);
+  }
+  // The Evaluations ⇄ Breakdown thumb is glass, not a solid accent fill.
+  assert.doesNotMatch(read("frontend/css/graph.css"), /\.m-thumb[^{]*\{[^}]*var\(--accent\) !important/);
+});
