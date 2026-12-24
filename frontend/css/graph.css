@@ -169,19 +169,13 @@ html[data-hide-marks="true"] .g-liquid .g-drop { display: none; }
 /* ── Evaluations / Breakdown: icons, glowing glass on the selected tab ──── */
 .g-segmented button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .g-segmented .seg-ico { width: 18px; height: 18px; flex: none; }
-/* With the sliding glass thumb the label sits on the accent pill; without it
-   (motion off) the button itself becomes the pill. */
-html[data-mode] .g-segmented.m-has-thumb button.active { color: #fff; }
+/* The selected option sits on a tinted glass thumb (css/glass.css, B8),
+   like iOS 26's segmented control, so its label is the theme colour nudged
+   toward the text colour for contrast. Without the thumb (motion off) the
+   button itself becomes that glass. */
+html[data-mode] .g-segmented.m-has-thumb button.active { color: var(--glass-accent-text, var(--accent)); }
 html[data-mode] .g-segmented:not(.m-has-thumb) button.active {
-  color: #fff;
-  background: linear-gradient(180deg, color-mix(in srgb, white 32%, transparent), transparent 60%), var(--accent);
-}
-.g-segmented .m-thumb,
-.g-segmented .seg-thumb {
-  background:
-    linear-gradient(180deg, color-mix(in srgb, white 32%, transparent), transparent 60%),
-    var(--accent) !important;
-  box-shadow:
-    0 6px 18px color-mix(in srgb, var(--accent) 40%, transparent),
-    inset 0 1px 0 color-mix(in srgb, white 55%, transparent) !important;
+  color: var(--glass-accent-text, var(--accent));
+  background: var(--glass-sheen), var(--glass-tint, var(--accent-tint));
+  box-shadow: var(--glass-bevel, none);
 }
