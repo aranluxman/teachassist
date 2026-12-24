@@ -370,6 +370,7 @@ export async function renderCourses(container, { refresh = false, saved = null }
     const retry = el(`<button type="button" class="btn" style="margin-top:8px">Try again</button>`);
     retry.addEventListener("click", () => renderCourses(container, { refresh: true }));
     container.appendChild(retry);
+    container.appendChild(el(`<p class="centered small"><a href="status.html">Check what's down</a></p>`));
     return false;
   }
 

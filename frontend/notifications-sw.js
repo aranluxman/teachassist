@@ -1,6 +1,6 @@
 // Offline copies are restricted to this app's public, static files.
 // Login, marks, backup and chat requests are always network-only.
-const SHELL = 'ta-shell-v17';
+const SHELL = 'ta-shell-v18';
 const PRECACHE = [
   'index.html', 'app.html', 'css/app-lock.css', 'css/assistant.css', 'css/calendar.css',
   'css/custom.css', 'css/glass.css', 'css/graph.css', 'css/guidance-hub.css', 'css/liquid.css',

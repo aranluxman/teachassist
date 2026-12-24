@@ -10,7 +10,7 @@
 import { requestSignal } from "./request-signal.js";
 import { el, escapeHtml, courseLabel } from "./courses.js";
 import { categorySummary } from "./history.js";
-import { getCourses, isDemo, loginScope, sessionToken, workerUrl, displayMark } from "./ta-client.js";
+import { readyCourses, renewSession, isDemo, loginScope, sessionToken, workerUrl, displayMark } from "./ta-client.js";
 import { readStudentData, writeStudentData } from "./student-store.js";
 
 const KEY = "assistant";
@@ -128,8 +128,7 @@ async function ask(messages, marks, active, signal) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let token = sessionToken();
     if (!token || attempt) {
-      await getCourses({ refresh: true }).catch(() => {});
-      token = sessionToken();
+      token = await renewSession();
     }
     if (!token || !active()) throw new Error("Sign in again to use the assistant.");
     let res;
@@ -138,7 +137,7 @@ async function ask(messages, marks, active, signal) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ messages, ...(marks ? { marks } : {}) }),
-        signal: requestSignal(30000, signal),
+        signal: requestSignal(45000, signal),
       });
     } catch { throw new Error("Couldn't reach the assistant. Check your connection and try again."); }
     if (!active()) throw new Error("Chat closed.");
@@ -348,7 +347,7 @@ export async function renderAssistant(container, signal) {
     try {
       let marks = null;
       if (state.shareMarks) {
-        const courses = await getCourses().catch(() => []);
+        const courses = await readyCourses().catch(() => []);
         if (!active()) return;
         marks = sharedCourses(courses);
       }

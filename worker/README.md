@@ -270,6 +270,10 @@ Pages project settings (Settings → Variables and Secrets). Add every key as a 
 
 `GET /api/status` shows which settings are present and which kind of Supabase key is in use (`SUPABASE_KEY_TYPE`), never their values. Full successful refreshes can update saved marks. Quick sign-ins and failed backup reads leave the previous copy intact.
 
+`GET /api/health` checks whether TeachAssist, Gemini, Supabase and KV actually answer. It returns fixed codes only, asks Gemini no questions, and reuses a result for a minute. `frontend/status.html` shows it in plain words; see [Fix it yourself](../docs/FIX-IT-YOURSELF.md). It cannot see a used-up Gemini quota unless Google reports it on a model lookup.
+
+`POST /api/session` renews the one-hour token from a valid saved login without contacting TeachAssist, so Ask AI and backups work during an outage. It checks sign-out and never extends the saved login. API responses use 503 instead of 502 or 504, because Cloudflare replaces those bodies on the custom domain.
+
 **Locking the database functions:** once `/api/status` on the live site shows `"SUPABASE_KEY_TYPE": "secret"`, run `supabase/lock-functions.sql` in the Supabase SQL editor. Running it earlier stops cloud saving until the secret key is set.
 
 **Sign-out and session expiry**

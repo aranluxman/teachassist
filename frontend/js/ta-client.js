@@ -364,7 +364,7 @@ async function postMarks(username, secret) {
   if (res.status === 404 || res.status === 405 || (res.ok && !Array.isArray(body))) {
     throw new Error("The website’s sign-in service is not available yet. Please ask the site owner to redeploy the latest website version.");
   }
-  if (!res.ok) throw new Error((body && body.error) || `Worker returned HTTP ${res.status}`);
+  if (!res.ok) throw new Error((body && body.error) || `The sign-in service couldn't reach TeachAssist (HTTP ${res.status}). This isn't about your password. Try again in a few minutes.`);
   if (!validCourses(body)) throw new Error("TeachAssist sent incomplete course data. Try refreshing again.");
   return {
     courses: body,
@@ -372,6 +372,35 @@ async function postMarks(username, secret) {
     cred: res.headers.get("X-TeachAssist-Cred") || "",
     token: res.headers.get("X-TeachAssist-Session"),
   };
+}
+
+/**
+ * A new one-hour session token for Ask AI and cloud saving, or "". It comes
+ * from the saved login alone, so those keep working while TeachAssist is down.
+ * Only a login the server can't renew that way falls back to a full refresh.
+ */
+export async function renewSession() {
+  if (isDemo() || !isLoggedIn()) return "";
+  const scope = loginScope();
+  const student = studentNumber();
+  let token = "";
+  try {
+    const res = await fetch(`${workerUrl()}/api/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: student, cred: sealedCred() }),
+      signal: requestSignal(8000),
+    });
+    const body = res.ok ? await res.json() : null;
+    if (typeof body?.token === "string") token = body.token;
+  } catch { /* fall back below */ }
+  if (scope !== loginScope() || !isLoggedIn()) return "";
+  if (token) {
+    try { sessionStorage.setItem(`ta-session:${workerUrl()}:${student}`, token); } catch { /* used once instead */ }
+    return token;
+  }
+  await getCourses({ refresh: true }).catch(() => {});
+  return scope === loginScope() ? sessionToken() : "";
 }
 
 /** A deletion retry must not start a background marks backup of its own. */
@@ -592,6 +621,22 @@ export async function getSavedCourses() {
     if (scope !== loginScope() || !isLoggedIn() || !validCourses(body?.courses) || !body.courses.length) return null;
     return { courses: savedRows(body.courses), savedAt: body.savedAt || null };
   } catch { return null; }
+}
+
+/**
+ * Courses to draw a screen with right now: live marks when this page has them,
+ * else the last saved ones, so no screen sits blank while TeachAssist is slow
+ * or down. The live request still runs; `onLive` gets its courses if this
+ * returned saved ones first.
+ */
+export async function readyCourses(onLive) {
+  const live = getCourses();
+  if (hasLiveCourses()) return live;
+  const backup = getSavedCourses();
+  const copy = await Promise.race([backup, live.then(() => null, () => backup)]);
+  if (!copy || hasLiveCourses()) return live;
+  live.then((courses) => onLive?.(courses), () => {});
+  return copy.courses;
 }
 
 export function requireLogin() {

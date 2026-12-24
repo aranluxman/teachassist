@@ -272,7 +272,7 @@ try {
   assert.equal(blind.body[0].currentMark, 81, 'live marks still show');
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(rows.get(subject).marks.at(-1), kept, 'a failed read never leads to a save');
-  assert.equal((await store(blind.token, 'GET')).status, 502, 'a failed read is not "no dreams saved"');
+  assert.equal((await store(blind.token, 'GET')).status, 503, 'a failed read is not "no dreams saved"');
   loadDown = false;
   await signIn('111');
   await new Promise((r) => setTimeout(r, 50));
@@ -343,7 +343,7 @@ try {
   assert.equal((await store(token, 'DELETE')).status, 200, 'deleting again is fine');
   assert.equal((await mf.dispatchFetch(`${base}/api/store`, { method: 'DELETE', headers: { Origin: base } })).status, 401, 'needs a signed-in session');
   supabaseDown = true;
-  assert.equal((await store(t222, 'DELETE')).status, 502, 'a failed delete says so');
+  assert.equal((await store(t222, 'DELETE')).status, 503, 'a failed delete says so');
   supabaseDown = false;
   assert.equal((await store(token, 'POST', {})).status, 405, 'other methods are refused');
   assert.equal((await mf.dispatchFetch(`${base}/api/store`, { method: 'GET', headers: { Origin: 'https://evil.example' } })).status, 403);

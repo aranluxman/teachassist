@@ -171,7 +171,7 @@ GET, cache and debug routes.
 Guidance → **Ask AI** (`#guidance/assistant`) answers school questions (concepts,
 homework guidance, essays, French, study plans, courses, careers) through
 `POST /api/chat` (`worker/src/chat.js`, model `gemini-3.5-flash-lite`, then
-`gemini-3.8-flash` if a model is unavailable; set `GEMINI_MODEL` to override).
+`gemini-3.8-flash` if a model is unavailable, slow or out of quota; set `GEMINI_MODEL` to override).
 
 The assistant sends the latest question and up to 11 previous messages from
 this visit, plus up to three images on the current question. Grade sharing
