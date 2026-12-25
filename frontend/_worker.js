@@ -17,7 +17,7 @@ var rejection = () => new TeachAssistError(
   { status: 401 }
 );
 var UNREACHABLE = "TeachAssist isn't answering the sign-in server right now. The official site may still work. Please try again in a few minutes.";
-var SLOW = "TeachAssist is very slow right now, so sign-in timed out. Please try again in a minute.";
+var SLOW = "TeachAssist (ta.yrdsb.ca) isn't answering right now, so we couldn't sign you in. This isn't about your password. Please try again in a few minutes.";
 var REQUEST_MS = 15e3;
 var LOGIN_MS = 35e3;
 var TRANSPORT_CODES = /* @__PURE__ */ new Set([
@@ -1403,6 +1403,8 @@ async function handleNotes(request, env) {
 
 // worker/src/chat.js
 var DAILY_LIMIT = 30;
+var MODEL_MS = 22e3;
+var ANSWER_MS = 38e3;
 var MAX_MESSAGES = 12;
 var MAX_TEXT = 2e3;
 var MAX_IMAGES = 3;
@@ -1489,8 +1491,8 @@ function cleanChat(body) {
     if (latest && !text2 && !images.length) return null;
     if (text2 || images.length) messages.push({ role: m.role, text: text2, ...images.length ? { images } : {} });
   }
-  const last = messages.at(-1);
-  if (!last || last.role !== "user" || !last.text && !last.images?.length) return null;
+  const last2 = messages.at(-1);
+  if (!last2 || last2.role !== "user" || !last2.text && !last2.images?.length) return null;
   const marks = Array.isArray(body.marks) ? body.marks.slice(0, 12).flatMap((c, i) => {
     const label = short(c?.name, 60);
     if (!label) return [];
@@ -1518,7 +1520,9 @@ Use these only when relevant to the question. Point out strengths and the catego
       if (!parts.length) parts.push({ text: "" });
       return { role: m.role === "assistant" ? "model" : "user", parts };
     }),
-    generationConfig: { maxOutputTokens: 1500 },
+    // Hidden "thinking" counts toward this limit, so a small one can use it all
+    // up and leave an empty answer.
+    generationConfig: { maxOutputTokens: 4096 },
     safetySettings: ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"].map(block)
   };
 }
@@ -1552,6 +1556,9 @@ function geminiErrorMessage(status, data) {
   if (status === 403 || s === "PERMISSION_DENIED") return "The AI key on this site is not allowed to use Gemini. The site owner needs to check the key in Google AI Studio.";
   return `The assistant could not answer right now (Gemini ${status}${s ? ` ${s}` : ""}).`;
 }
+function tryNextModel(status, data) {
+  return status === 404 || status === 429 || status >= 500 || status === 400 && /model/i.test(data?.error?.message || "");
+}
 async function handleChat(request, env) {
   try {
     return await chat(request, env);
@@ -1579,27 +1586,37 @@ async function chat(request, env) {
   if (remaining == null) return json4({ error: `You've used all ${DAILY_LIMIT} questions for today. They reset at midnight.`, remaining: 0 }, 429);
   const models = modelsFor(env);
   const payload = JSON.stringify(geminiRequest(chat2));
-  let res, data;
+  let res = null, data = null;
+  const deadline = Date.now() + ANSWER_MS;
   for (const model of models) {
+    const left = deadline - Date.now();
+    if (left < 3e3) break;
+    let answer;
     try {
-      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      answer = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
         body: payload,
-        signal: AbortSignal.timeout(25e3)
+        signal: AbortSignal.timeout(Math.min(MODEL_MS, left))
       });
     } catch {
-      return json4({ error: "The assistant took too long to answer. Try again.", remaining }, 504);
+      continue;
     }
+    if (answer.status === 404 && res && res.status !== 404) continue;
+    res = answer;
     data = await res.json().catch(() => null);
-    if (res.ok || !(res.status === 404 || res.status === 400 && /model/i.test(data?.error?.message || ""))) break;
+    if (!tryNextModel(res.status, data)) break;
   }
+  if (!res) return json4({ error: "The assistant took too long to answer. Try again.", remaining }, 503);
   if (res.status === 429) return json4({ error: "The assistant is busy right now (free plan limit). Try again in a minute.", remaining }, 503);
   if (!res.ok) {
     console.log("Gemini error", res.status);
     return json4({ error: geminiErrorMessage(res.status, data), remaining }, 502);
   }
   const reply = replyText(data);
+  if (!reply && data?.candidates?.[0]?.finishReason === "MAX_TOKENS") {
+    return json4({ error: "That answer got too long to finish. Try asking for one part at a time.", remaining }, 503);
+  }
   if (!reply) return json4({ reply: "I can't help with that one. Try asking about a school subject, studying, or your courses.", remaining });
   return json4({ reply, remaining });
 }
@@ -1643,6 +1660,76 @@ async function recordLoginFailure(kv, counters) {
   }
 }
 
+// worker/src/health.js
+var CHECK_MS = 7e3;
+var REUSE_MS = 6e4;
+var LOGIN_PAGE = "https://ta.yrdsb.ca/yrdsb/index.php";
+var isTimeout = (err) => err?.name === "TimeoutError" || err?.name === "AbortError";
+async function teachassist() {
+  try {
+    const res = await fetch(LOGIN_PAGE, { redirect: "manual", signal: AbortSignal.timeout(CHECK_MS) });
+    await res.body?.cancel();
+    if (res.status === 401 || res.status === 403 || res.status === 429) return "blocked";
+    return res.status < 400 ? "ok" : "down";
+  } catch (err) {
+    return isTimeout(err) ? "timeout" : "down";
+  }
+}
+async function assistant(env) {
+  if (!env.GEMINI_API_KEY) return "not-set-up";
+  let result = "no-model";
+  for (const model of modelsFor(env)) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}`, {
+        headers: { "x-goog-api-key": env.GEMINI_API_KEY },
+        signal: AbortSignal.timeout(CHECK_MS / 2)
+      });
+      if (res.ok) {
+        await res.body?.cancel();
+        return "ok";
+      }
+      const message = (await res.json().catch(() => null))?.error?.message || "";
+      if (/location|region|country/i.test(message)) return "region";
+      if (res.status === 401 || res.status === 403 || /api key/i.test(message)) return "bad-key";
+      if (res.status === 429) result = "quota";
+      else if (res.status !== 404) result = "down";
+    } catch (err) {
+      result = isTimeout(err) ? "timeout" : "down";
+    }
+  }
+  return result;
+}
+async function backup(env) {
+  if (!storeConfigured(env)) return "not-set-up";
+  return (await readRow(env, "0000000000000000")).ok ? "ok" : "down";
+}
+async function limits(env) {
+  if (!env.CHAT_LIMITS) return "not-set-up";
+  try {
+    await env.CHAT_LIMITS.get("health");
+    return "ok";
+  } catch {
+    return "down";
+  }
+}
+var last = null;
+async function health(env, origin, now = Date.now()) {
+  if (last && now - last.at < REUSE_MS) return last.result;
+  const cache = globalThis.caches?.default;
+  const key2 = `${origin}/api/health`;
+  const kept = await cache?.match(key2).then((r) => r?.json()).catch(() => null);
+  if (kept?.checks) return kept;
+  const [ta, ai, store, kv] = await Promise.all([teachassist(), assistant(env), backup(env), limits(env)]);
+  const result = {
+    checkedAt: new Date(now).toISOString(),
+    checks: { teachassist: ta, assistant: ai, backup: store, limits: kv }
+  };
+  last = { at: now, result };
+  await cache?.put(key2, Response.json(result, { headers: { "Cache-Control": "public, max-age=60" } })).catch(() => {
+  });
+  return result;
+}
+
 // worker/src/pages.js
 async function peekJson(request) {
   try {
@@ -1668,18 +1755,27 @@ async function signOut(request, env) {
   }
   return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 }
-async function savedMarks(request, env) {
+async function savedLogin(request, env) {
   const body = await peekJson(request);
   const username = studentNumberIn(body);
-  if (!username || typeof body.cred !== "string") return json5({ error: "Sign in again." }, 400);
+  if (!username || typeof body.cred !== "string") return { response: json5({ error: "Sign in again." }, 400) };
   const opened = await openCredentialBox(vaultKeys(env), username, body.cred);
   const revoked = opened ? await loginRevoked(env.CHAT_LIMITS, opened.loginId).catch(() => null) : true;
-  if (revoked === null) return json5({ error: "Session checks are unavailable. Try again shortly." }, 503);
-  if (revoked) {
-    return json5({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401);
-  }
+  if (revoked === null) return { response: json5({ error: "Session checks are unavailable. Try again shortly." }, 503) };
+  if (revoked) return { response: json5({ error: "Please sign in again.", code: "TA_CRED_EXPIRED" }, 401) };
+  return { username, loginId: opened.loginId };
+}
+async function renewSession(request, env) {
+  const login2 = await savedLogin(request, env);
+  if (login2.response) return login2.response;
+  const token = login2.loginId ? await issueSession(sessionKeys(env)[0], Date.now(), await subjectFor(idKey(env), login2.username), login2.loginId) : "";
+  return json5({ token });
+}
+async function savedMarks(request, env) {
+  const login2 = await savedLogin(request, env);
+  if (login2.response) return login2.response;
   if (!storeConfigured(env)) return json5({ courses: [], savedAt: null });
-  const row = await loadRow(env, await subjectFor(idKey(env), username));
+  const row = await loadRow(env, await subjectFor(idKey(env), login2.username));
   const courses = savedCourses(row?.marks);
   return json5({ courses, savedAt: courses.length ? row.marks_at || row.updated_at || null : null });
 }
@@ -1688,78 +1784,92 @@ function json5(body, status = 200) {
 }
 var GOOGLE_SITE_VERIFICATION = "googlecca61e9d43d944ee";
 var VERIFICATION_PATHS = /* @__PURE__ */ new Set([`/${GOOGLE_SITE_VERIFICATION}.html`, `/app/${GOOGLE_SITE_VERIFICATION}.html`]);
+function readable(response) {
+  return response.status === 502 || response.status === 504 ? new Response(response.body, { status: 503, headers: response.headers }) : response;
+}
 var pages_default = {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    if (VERIFICATION_PATHS.has(url.pathname)) {
-      return new Response(`google-site-verification: ${GOOGLE_SITE_VERIFICATION}.html`, {
-        headers: { "Content-Type": "text/html; charset=utf-8" }
-      });
-    }
-    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-    const origin = request.headers.get("Origin");
-    if (origin && origin !== url.origin) return json5({ error: "Origin not allowed." }, 403);
-    if (url.pathname === "/api/status" && request.method === "GET") {
-      return json5({
-        service: "TeachAssist",
-        studentSignIn: true,
-        version: 1,
-        setup: { API_KEY: !!env.API_KEY, CHAT_LIMITS: !!env.CHAT_LIMITS, SUPABASE_URL: !!(env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL), SUPABASE_KEY: !!(env.SUPABASE_SERVICE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY), SUPABASE_KEY_TYPE: storeKeyKind(env), SESSION_SECRET: !!env.SESSION_SECRET, VAULT_SECRET: !!env.VAULT_SECRET, GEMINI_API_KEY: chatConfigured(env) },
-        assistant: chatConfigured(env),
-        cloudSave: storeConfigured(env)
-      });
-    }
-    if (url.pathname === "/api/signout" && !url.search) {
-      if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
-      return signOut(request, env);
-    }
-    if (url.pathname === "/api/saved-marks" && !url.search) {
-      if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
-      return savedMarks(request, env);
-    }
-    if (url.pathname === "/api/store" && !url.search) return handleStore(request, env);
-    if (url.pathname === "/api/notes" && !url.search) return handleNotes(request, env);
-    if (url.pathname === "/api/chat" && !url.search) return handleChat(request, env);
-    if (url.pathname !== "/api/marks" || url.search) {
-      return json5({ error: "Not found." }, 404);
-    }
-    if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
-    const signInBody = await peekJson(request);
-    const student = passwordSignIn(signInBody);
-    const address = request.headers.get("CF-Connecting-IP") || "";
-    const counters = student ? await loginCounters(env, student, address) : [];
-    const blocked = await loginBlocked(env.CHAT_LIMITS, counters).catch(() => null);
-    if (blocked === null) return json5({ error: "Sign-in checks are unavailable. Try again shortly." }, 503);
-    if (blocked) {
-      return json5({ error: "Too many wrong passwords. For your account's safety, wait an hour, then try again.", code: "TA_TOO_MANY_ATTEMPTS" }, 429);
-    }
-    const headers = new Headers(request.headers);
-    headers.delete("Origin");
-    headers.delete("x-api-key");
-    const preload = student && storeConfigured(env) ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, ...await readRow(env, subject) })).catch(() => null) : null;
-    const internalRequest = new Request(request, { headers });
-    const response = await index_default.fetch(internalRequest, {
-      API_KEY: env.API_KEY,
-      SESSION_SECRET: env.SESSION_SECRET,
-      VAULT_SECRET: env.VAULT_SECRET,
-      // Signed-out logins (see /api/signout) live in the same KV namespace.
-      REVOCATIONS: env.CHAT_LIMITS
-      // Deliberately omit owner credentials and the shared MARKS cache.
-    }, ctx);
-    const result = new Response(response.body, response);
-    for (const name of [...result.headers.keys()]) {
-      if (name.startsWith("access-control-")) result.headers.delete(name);
-    }
-    result.headers.set("Cache-Control", "no-store");
-    if (student && result.status === 401) {
-      const counted = recordLoginFailure(env.CHAT_LIMITS, counters).catch(() => {
-      });
-      if (ctx?.waitUntil) ctx.waitUntil(counted);
-      else await counted;
-    }
-    return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload, signInBody?.quick === true) : result;
+    return new URL(request.url).pathname.startsWith("/api/") ? readable(await route(request, env, ctx)) : route(request, env, ctx);
   }
 };
+async function route(request, env, ctx) {
+  const url = new URL(request.url);
+  if (VERIFICATION_PATHS.has(url.pathname)) {
+    return new Response(`google-site-verification: ${GOOGLE_SITE_VERIFICATION}.html`, {
+      headers: { "Content-Type": "text/html; charset=utf-8" }
+    });
+  }
+  if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return json5({ error: "Origin not allowed." }, 403);
+  if (url.pathname === "/api/status" && request.method === "GET") {
+    return json5({
+      service: "TeachAssist",
+      studentSignIn: true,
+      version: 1,
+      setup: { API_KEY: !!env.API_KEY, CHAT_LIMITS: !!env.CHAT_LIMITS, SUPABASE_URL: !!(env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL), SUPABASE_KEY: !!(env.SUPABASE_SERVICE_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY), SUPABASE_KEY_TYPE: storeKeyKind(env), SESSION_SECRET: !!env.SESSION_SECRET, VAULT_SECRET: !!env.VAULT_SECRET, GEMINI_API_KEY: chatConfigured(env) },
+      assistant: chatConfigured(env),
+      cloudSave: storeConfigured(env)
+    });
+  }
+  if (url.pathname === "/api/health" && !url.search) {
+    if (request.method !== "GET") return json5({ error: "Use GET." }, 405);
+    return json5(await health(env, url.origin));
+  }
+  if (url.pathname === "/api/signout" && !url.search) {
+    if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
+    return signOut(request, env);
+  }
+  if (url.pathname === "/api/session" && !url.search) {
+    if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
+    return renewSession(request, env);
+  }
+  if (url.pathname === "/api/saved-marks" && !url.search) {
+    if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
+    return savedMarks(request, env);
+  }
+  if (url.pathname === "/api/store" && !url.search) return handleStore(request, env);
+  if (url.pathname === "/api/notes" && !url.search) return handleNotes(request, env);
+  if (url.pathname === "/api/chat" && !url.search) return handleChat(request, env);
+  if (url.pathname !== "/api/marks" || url.search) {
+    return json5({ error: "Not found." }, 404);
+  }
+  if (request.method !== "POST") return json5({ error: "Use POST." }, 405);
+  const signInBody = await peekJson(request);
+  const student = passwordSignIn(signInBody);
+  const address = request.headers.get("CF-Connecting-IP") || "";
+  const counters = student ? await loginCounters(env, student, address) : [];
+  const blocked = await loginBlocked(env.CHAT_LIMITS, counters).catch(() => null);
+  if (blocked === null) return json5({ error: "Sign-in checks are unavailable. Try again shortly." }, 503);
+  if (blocked) {
+    return json5({ error: "Too many wrong passwords. For your account's safety, wait an hour, then try again.", code: "TA_TOO_MANY_ATTEMPTS" }, 429);
+  }
+  const headers = new Headers(request.headers);
+  headers.delete("Origin");
+  headers.delete("x-api-key");
+  const preload = student && storeConfigured(env) ? subjectFor(idKey(env), student).then(async (subject) => ({ subject, ...await readRow(env, subject) })).catch(() => null) : null;
+  const internalRequest = new Request(request, { headers });
+  const response = await index_default.fetch(internalRequest, {
+    API_KEY: env.API_KEY,
+    SESSION_SECRET: env.SESSION_SECRET,
+    VAULT_SECRET: env.VAULT_SECRET,
+    // Signed-out logins (see /api/signout) live in the same KV namespace.
+    REVOCATIONS: env.CHAT_LIMITS
+    // Deliberately omit owner credentials and the shared MARKS cache.
+  }, ctx);
+  const result = new Response(response.body, response);
+  for (const name of [...result.headers.keys()]) {
+    if (name.startsWith("access-control-")) result.headers.delete(name);
+  }
+  result.headers.set("Cache-Control", "no-store");
+  if (student && result.status === 401) {
+    const counted = recordLoginFailure(env.CHAT_LIMITS, counters).catch(() => {
+    });
+    if (ctx?.waitUntil) ctx.waitUntil(counted);
+    else await counted;
+  }
+  return url.pathname === "/api/marks" ? withSavedMarks(result, env, ctx, preload, signInBody?.quick === true) : result;
+}
 export {
   pages_default as default
 };

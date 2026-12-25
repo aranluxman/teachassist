@@ -3,7 +3,7 @@
 import "./site-address.js";
 import { registerServiceWorker } from "./install.js";
 import { startNotificationChecks } from "./notifications.js";
-import { requireLogin, getCourses, clearLegacyPasswords } from "./ta-client.js";
+import { requireLogin, getCourses, readyCourses, hasLiveCourses, clearLegacyPasswords } from "./ta-client.js";
 import { renderCourses, courseLabel, withoutPending, closeSheet } from "./courses.js";
 import { renderSchoolMap } from "./schools.js";
 import { parseRoute, go } from "./router.js";
@@ -103,12 +103,12 @@ let pendingCourse = null;
 let navigation = 0;
 let view = null;
 const courseRoute = (course) => fullCode(course) || courseLabel(course);
-/** Opened before its assignments arrived: redraw it once they do (or can't). */
+/** Opened from saved marks, or before its assignments arrived: redraw it with
+ *  live marks when they come. If they can't, only a "Loading…" needs replacing. */
 async function fillInWhenLoaded(course, arg, visit) {
-  const full = await getCourses().then(
-    (all) => all.find((c) => c.code === course.code) || withoutPending(course),
-    () => withoutPending(course),
-  );
+  const settle = () => (course.evaluationsPending ? withoutPending(course) : null);
+  const full = await getCourses().then((all) => all.find((c) => c.code === course.code) || settle(), settle);
+  if (!full) return;
   const here = parseRoute(location.hash);
   if (visit === navigation && currentScreen === "detail" && here.screen === "course" && here.arg === arg) openCourseDetail(screens.detail, full, view.signal);
 }
@@ -122,16 +122,24 @@ async function render({ screen, arg }) {
   pendingCourse = null;
   if (screen === "course") {
     const code = arg.toUpperCase();
+    let saved = false;
     let course = selected && courseRoute(selected) === code ? selected : null;
     if (!course) {
-      const courses = await getCourses().catch(() => []);
+      // A reload or bookmark opens on the saved marks, then fills in live ones.
+      const courses = await readyCourses().catch(() => []);
       if (visit !== navigation || appLocked()) return;
       // Preserve section numbers in new links and still accept older short codes.
-      course = courses.find((c) => courseRoute(c) === code) || courses.find((c) => courseLabel(c) === code);
+      const find = (list) => list.find((c) => courseRoute(c) === code) || list.find((c) => courseLabel(c) === code);
+      course = find(courses);
+      saved = !hasLiveCourses();
+      if (!course && saved) { // newer than the saved copy
+        course = find(await getCourses().catch(() => []));
+        if (visit !== navigation || appLocked()) return;
+      }
     }
     if (!course) { go("courses", "", { replace: true }); return render({ screen: "courses" }); }
     showScreen("detail");
-    if (course.evaluationsPending) fillInWhenLoaded(course, arg, visit);
+    if (course.evaluationsPending || saved) fillInWhenLoaded(course, arg, visit);
     return openCourseDetail(screens.detail, course, signal);
   }
   showScreen(screen);

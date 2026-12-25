@@ -12,7 +12,7 @@ const failure = (code, message, retryable = false) => new TeachAssistError(code,
 const rejection = () => new TeachAssistError('TA_LOGIN_REJECTED',
   "TeachAssist didn't accept that student number and password. Check them and try again; they're the same ones you use on ta.yrdsb.ca.", { status: 401 });
 const UNREACHABLE = "TeachAssist isn't answering the sign-in server right now. The official site may still work. Please try again in a few minutes.";
-const SLOW = "TeachAssist is very slow right now, so sign-in timed out. Please try again in a minute.";
+const SLOW = "TeachAssist (ta.yrdsb.ca) isn't answering right now, so we couldn't sign you in. This isn't about your password. Please try again in a few minutes.";
 // Per-request and whole-sign-in limits. TeachAssist is slow at busy times
 // (mornings, report-card days), so a single request gets 15 s.
 const REQUEST_MS = 15000;

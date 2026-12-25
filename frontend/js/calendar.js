@@ -7,7 +7,7 @@
 
 import { el, escapeHtml, openSheet, closeSheet, courseTitle } from "./courses.js";
 import { GLYPHS, keyboardTabs } from "./ui-kit.js";
-import { getCourses, loginScope } from "./ta-client.js";
+import { readyCourses, loginScope } from "./ta-client.js";
 import { permissionState } from "./notifications.js";
 import { splitByTerm } from "./term.js";
 import { preferences } from "./personalization.js";
@@ -47,7 +47,7 @@ const timeText = (t) => {
 
 async function courseOptions() {
   try {
-    let courses = await getCourses();
+    let courses = await readyCourses();
     if (preferences().currentTermOnly) courses = splitByTerm(courses).current;
     return courses.map((c) => ({ code: c.code, title: courseTitle(c) }));
   } catch { return []; }

@@ -1,0 +1,19 @@
+/* "Is it working?" page. Colours come from legal/legal.css. */
+:root { --bad: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bad: #ff8a80; } }
+.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.checks > li { margin: 0; padding: 16px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; }
+.check-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.check-top b { font-size: 17px; }
+.check-top span { font-weight: 700; white-space: nowrap; color: var(--muted); }
+.is-ok .check-top span { color: var(--accent); }
+.is-bad .check-top span { color: var(--bad); }
+.checks p { margin: 6px 0 0; }
+.checks details { margin-top: 8px; }
+.checks summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--accent); font-weight: 600; }
+.checks summary::before { content: "▸"; margin-right: 8px; }
+.checks details[open] summary::before { content: "▾"; }
+.checks ol { margin: 0; padding-left: 22px; }
+.again { margin-top: 18px; min-height: 48px; padding: 0 22px; border: 0; border-radius: 14px; background: var(--accent); color: var(--bg); font: inherit; font-weight: 700; cursor: pointer; }
+.again:disabled { opacity: .55; cursor: default; }
+.again:focus-visible, .checks summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }

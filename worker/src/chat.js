@@ -6,7 +6,8 @@
 //   images are base64 photos on the student's (user) turns only; see MAX_IMAGES.
 // - The key lives only here, as the Pages secret GEMINI_API_KEY. The browser
 //   never sees it. Model: GEMINI_MODEL, else gemini-3.5-flash-lite, falling
-//   back to gemini-3.8-flash if a model isn't available to this key.
+//   back to gemini-3.8-flash if a model isn't available to this key, is out of
+//   quota, or is down.
 //   (New keys can't use Gemini 2.x, and 3.x rejects sampling settings such as
 //   temperature, so none are sent.)
 // - Signed-in students only (the session token), 30 messages per student per
@@ -22,6 +23,9 @@ import { studentSession } from './keys.js';
 import { readJson } from './request-json.js';
 
 export const DAILY_LIMIT = 30;
+// The browser waits 45 s (assistant.js), so both models must fit inside that.
+const MODEL_MS = 22000;
+const ANSWER_MS = 38000;
 const MAX_MESSAGES = 12;
 const MAX_TEXT = 2000;
 // Students can attach photos (e.g. a worksheet or a maths question). The app
@@ -156,7 +160,9 @@ export function geminiRequest({ messages, marks }) {
       if (!parts.length) parts.push({ text: '' });
       return { role: m.role === 'assistant' ? 'model' : 'user', parts };
     }),
-    generationConfig: { maxOutputTokens: 1500 },
+    // Hidden "thinking" counts toward this limit, so a small one can use it all
+    // up and leave an empty answer.
+    generationConfig: { maxOutputTokens: 4096 },
     safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT'].map(block),
   };
 }
@@ -204,6 +210,16 @@ export function geminiErrorMessage(status, data) {
   return `The assistant could not answer right now (Gemini ${status}${s ? ` ${s}` : ''}).`;
 }
 
+/**
+ * Whether the other model is worth trying: this one is gone, not offered to
+ * this key, out of its own quota, or having trouble. A bad key or a bad
+ * question would fail the same way on both.
+ */
+export function tryNextModel(status, data) {
+  return status === 404 || status === 429 || status >= 500 ||
+    (status === 400 && /model/i.test(data?.error?.message || ''));
+}
+
 export async function handleChat(request, env) {
   // Never let an unexpected error become Cloudflare's HTML error page: the app
   // can only show a reason when the answer is JSON.
@@ -237,22 +253,27 @@ async function chat(request, env) {
 
   const models = modelsFor(env);
   const payload = JSON.stringify(geminiRequest(chat));
-  let res, data;
+  let res = null, data = null;
+  const deadline = Date.now() + ANSWER_MS;
   for (const model of models) {
+    const left = deadline - Date.now();
+    if (left < 3000) break;
+    let answer;
     try {
-      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      answer = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
         body: payload,
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(Math.min(MODEL_MS, left)),
       });
-    } catch {
-      return json({ error: 'The assistant took too long to answer. Try again.', remaining }, 504);
-    }
+    } catch { continue; } // too slow or unreachable: the other model may be fine
+    // "No such model" says less than an earlier "out of quota": keep that one.
+    if (answer.status === 404 && res && res.status !== 404) continue;
+    res = answer;
     data = await res.json().catch(() => null);
-    // A model this key can't use (retired, or not offered to new keys): try the next.
-    if (res.ok || !(res.status === 404 || (res.status === 400 && /model/i.test(data?.error?.message || '')))) break;
+    if (!tryNextModel(res.status, data)) break;
   }
+  if (!res) return json({ error: 'The assistant took too long to answer. Try again.', remaining }, 503);
   if (res.status === 429) return json({ error: 'The assistant is busy right now (free plan limit). Try again in a minute.', remaining }, 503);
   if (!res.ok) {
     // Never log provider response text that could include student content.
@@ -260,6 +281,9 @@ async function chat(request, env) {
     return json({ error: geminiErrorMessage(res.status, data), remaining }, 502);
   }
   const reply = replyText(data);
+  if (!reply && data?.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
+    return json({ error: 'That answer got too long to finish. Try asking for one part at a time.', remaining }, 503);
+  }
   if (!reply) return json({ reply: "I can't help with that one. Try asking about a school subject, studying, or your courses.", remaining });
   return json({ reply, remaining });
 }

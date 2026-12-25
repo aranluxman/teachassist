@@ -12,7 +12,7 @@ import { splitByTerm } from "./term.js";
 import { openSchedule } from "./schedule.js";
 import { el, escapeHtml, courseLabel } from "./courses.js";
 import { iconTile, GLYPHS } from "./ui-kit.js";
-import { getCourses, isDemo, displayMark } from "./ta-client.js";
+import { readyCourses, isDemo, displayMark } from "./ta-client.js";
 import { computeGpa, gpaFor, GPA_SCALE, GPA_MAX } from "./gpa.js";
 import { listNotes, readNotes } from "./notes-store.js";
 import { listEvents, isoDay, daysUntil, whenText } from "./calendar-store.js";
@@ -198,7 +198,7 @@ function schoolTools(school) {
 /** Planning: your timetable, exams and graduation steps. */
 function planningTools() {
   return toolGroup("planning", "Planning", [
-    ["schedule", "My Schedule", HUB_ICONS.calendar, async () => openSchedule(await getCourses().catch(() => []))],
+    ["schedule", "My Schedule", HUB_ICONS.calendar, async () => openSchedule(await readyCourses().catch(() => []))],
     ["exam", "Exam Calculator", HUB_ICONS.calc, examCalculator],
     ["volunteer", "Volunteer Hours", HUB_ICONS.heart, () => window.AppNav.toGuidance("volunteer")],
     ["blueprint", "myBlueprint", HUB_ICONS.compass, "https://myblueprint.ca"],
@@ -264,7 +264,7 @@ function gpaCard() {
     <p class="gh-gpa-sub muted small">Loading your marks…</p>
     <p class="gh-gpa-scale-note">Ontario 4.33 scale · a personal estimate, not an admissions GPA</p>
   </section>`);
-  getCourses()
+  readyCourses((live) => card.isConnected && fillGpa(card, live))
     .then((courses) => fillGpa(card, courses))
     .catch(() => fillGpa(card, []));
   return card;
@@ -272,6 +272,8 @@ function gpaCard() {
 
 function fillGpa(card, courses) {
   card.removeAttribute("aria-busy");
+  const open = card.querySelector(".gh-gpa-more")?.open;
+  card.querySelector(".gh-gpa-more")?.remove(); // drawn again when live marks replace saved ones
   const visible = preferences().currentTermOnly ? splitByTerm(courses || []).current : courses || [];
   const rows = visible
     .map((c) => ({ code: courseLabel(c), mark: displayMark(c) }))
@@ -299,7 +301,7 @@ function fillGpa(card, courses) {
     const top = i ? GPA_SCALE[i - 1][0] - 1 : 100;
     return `<li><span>${escapeHtml(letter)}</span><span>${min ? `${min}–${top}` : `Below ${GPA_SCALE[i - 1][0]}`}</span><b>${points.toFixed(2)}</b></li>`;
   }).join("");
-  card.append(el(`<details class="gh-gpa-more"><summary>How it's worked out</summary>
+  card.append(el(`<details class="gh-gpa-more"${open ? " open" : ""}><summary>How it's worked out</summary>
     <ul class="gh-gpa-list">${list}</ul>
     <p class="muted small">Each course mark is rounded to a whole percent, turned into points on the scale below, and averaged. Every course counts the same. Universities convert marks their own way, so treat this as an estimate.</p>
     <ul class="gh-gpa-list gh-gpa-scale">${scale}</ul>

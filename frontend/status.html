@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Is it working? · TeachAssist Dashboard</title>
+<meta name="description" content="Live check of each part of TeachAssist Dashboard: sign-in, Ask AI and cloud backup.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="icons/icon-32.png" type="image/png">
+<link rel="stylesheet" href="legal/legal.css">
+<link rel="stylesheet" href="css/status.css">
+</head>
+<body>
+<main>
+  <a class="back" href="index.html">‹ Back to TeachAssist Dashboard</a>
+  <h1>Is it working?</h1>
+  <p class="updated" id="when" role="status">Checking each part. This can take up to 10 seconds.</p>
+  <ul class="checks" id="checks" aria-busy="true"></ul>
+  <button type="button" class="again" id="again" disabled>Check again</button>
+  <noscript><p>This page needs JavaScript to run its checks.</p></noscript>
+</main>
+<script type="module" src="js/status.js"></script>
+</body>
+</html>

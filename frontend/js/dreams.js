@@ -6,7 +6,7 @@
 
 import { el, escapeHtml, fmtPercent, courseLabel, courseTitle } from "./courses.js";
 import { courseFacts } from "./course-names.js";
-import { getCourses, displayMark } from "./ta-client.js";
+import { readyCourses, displayMark } from "./ta-client.js";
 import { preferences } from "./personalization.js";
 import { saveDreams, saveGoalList, syncFromCloud } from "./cloud-store.js";
 import { splitByTerm } from "./term.js";
@@ -155,7 +155,7 @@ async function gradesBlock(p, host, container) {
   );
   let courses = [];
   try {
-    courses = await getCourses();
+    courses = await readyCourses();
     if (p.currentTermOnly) courses = splitByTerm(courses).current;
   } catch {
     host.replaceChildren(
